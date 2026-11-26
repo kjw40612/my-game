@@ -111,17 +111,23 @@ const EAT = {
   beamWallRatio: 1 / 3, // 빗나가서 성벽에 닿으면 성벽 최대 체력의 1/3
 };
 
-// 포식수 — 붉은 괴수. 성벽에는 관심이 없고, 체력이 낮아진 일반 괴수(굶주린 무리, 갑각 짐승)를 찾아가
-// "수확"으로 마무리해 잡아먹는다. 먹을 때마다 수확 피해, 몸집, 체력이 오른다.
-// 수확 3스택부터는 사령관도 공격한다. 단, 수확으로 마무리할 대상이 있으면 그쪽이 먼저다
+// 포식수 — 검붉은 괴수. 성벽에는 관심이 없고 괴수를 사냥해 잡아먹으며 강해진다 (수확 스택)
+// 잡아먹은 괴수의 정수를 몸속에 쌓아 두었다가, 쓰러지면 몇 배로 토해 낸다 → 키울수록 위험하지만 잡으면 크게 남는다
+//  · 3스택 전: 병사 사거리 밖(협곡 위쪽)을 돌아다니며 일반 괴수를 사냥한다 (두 번 베면 잡아먹는다)
+//  · 전장에는 한 번에 한 마리만 나온다
+//  · 3스택부터: 사령관이 주 목표. 체력이 절반 아래로 떨어지면 가까운 괴수를 통째로 잡아먹어 회복하고 더 강해진다
 const REAPER = {
-  targetHp: 20,     // 체력이 이 값 이하인 일반 괴수를 노린다
   reach: 22,        // 수확이 닿는 거리 (몸끼리 닿은 뒤 이만큼 더)
   growDmg: 4,       // 먹을 때마다 수확 피해 증가
   growR: 3,         // 먹을 때마다 몸집(반지름) 증가
+  maxR: 42,         // 몸집 상한
   growHp: 15,       // 먹을 때마다 최대 체력 증가 (그만큼 회복도 한다)
-  angerStacks: 3,   // 이만큼 쌓이면 사령관을 공격하기 시작한다
-  hoverY: 420,      // 할 일이 없을 때 머무는 높이
+  angerStacks: 3,   // 이만큼 쌓이면 사령관을 노린다
+  payout: 2,        // 쓰러질 때 쌓아 둔 정수를 몇 배로 토해 내는가
+  devourBelow: 0.5, // 3스택부터, 체력이 이 비율 아래면 주위 괴수를 잡아먹는다
+  devourRange: 320, // 잡아먹으러 가는 거리
+  devourHeal: 0.4,  // 잡아먹으면 최대 체력의 이만큼 회복
+  safeMargin: 30,   // 병사 사거리 밖으로 이만큼 더 떨어져 다닌다
 };
 
 // 갑각 짐승의 묵직한 걸음 (4장)
@@ -194,10 +200,10 @@ const showHitbox = false;    // true로 바꾸면 충돌 판정에 쓰는 원과
 
 // =====================================================
 // 게임 상태 (계속 바뀌는 값들). 처음 값은 resetGame()에서 넣는다
-// gameState: "break"(휴식) / "prep"(정비 시간) / "playing"(웨이브 진행) / "levelup"(특전 고르기)
+// gameState: "start"(시작 화면) / "break"(휴식) / "prep"(정비 시간) / "playing"(웨이브 진행) / "levelup"(특전 고르기)
 //            / "gameover"(성벽 붕괴) / "victory"(15웨이브 돌파)
 // =====================================================
-let gameState = "break";
+let gameState = "start";      // 처음에는 시작 화면
 let resumeState = "playing";  // 특전을 고른 뒤 돌아갈 상태
 
 let player;                   // 사령관 (위치, 체력, 특전으로 바뀐 능력치, 스킬 슬롯)
@@ -290,6 +296,7 @@ function buildWave(n) {
     for (let i = 0; i < groupSize && budget > 0; i++) {
       let r = Math.random() * totalW, choice = pool[0];
       for (const p of pool) { r -= p.w; if (r <= 0) { choice = p; break; } }
+      if (choice.type === "reaper" && queue.some(q => q.type === "reaper")) choice = pool[0];   // 포식수는 웨이브당 한 마리까지
       budget -= choice.cost;
       queue.push({ type: choice.type, t: t + i * 0.25, x: clamp(gx + rand(-50, 50), FIELD.left + 20, FIELD.right - 20) });
     }
@@ -317,7 +324,7 @@ function spawnMonster(type, x, y) {
     hp: t.hp * hpMul, maxHp: t.hp * hpMul,
     shield: (t.shield || 0) * hpMul, maxShield: (t.shield || 0) * hpMul,
     kvx: 0, kvy: 0, flash: 0, slow: 0, deflectT: 0, dead: false,
-    eaten: 0, stacks: 0, harvestDmg: t.dmg || 0, evolving: 0, beamCd: EAT.beamCd, charge: 0, stagger: 0, aimX: 0, aimY: 1, atkTimer: rand(0, t.atkCd || 1),
+    eaten: 0, stacks: 0, stored: 0, harvestDmg: t.dmg || 0, evolving: 0, beamCd: EAT.beamCd, charge: 0, stagger: 0, aimX: 0, aimY: 1, atkTimer: rand(0, t.atkCd || 1),
   });
 }
 
@@ -335,6 +342,9 @@ document.addEventListener("keydown", function (e) {
   if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) e.preventDefault();
   keys[e.key] = true;
   if (e.repeat) return;
+
+  // 시작 화면: 아무 키나 누르면 시작한다
+  if (gameState === "start") { startGame(); return; }
   if (e.key === " " || e.key === "Shift") dashRequested = true;
   if (e.key === "q" || e.key === "Q") skillRequested[0] = true;
   if (e.key === "e" || e.key === "E") skillRequested[1] = true;
@@ -361,6 +371,7 @@ canvas.addEventListener("mousemove", function (e) {
 canvas.addEventListener("mousedown", function (e) {
   const pos = toCanvasPos(e);
   mouseX = pos.x; mouseY = pos.y;
+  if (gameState === "start") { startGame(); return; }   // 시작 화면에서는 클릭으로도 시작
   // 버튼 위를 눌렀으면 버튼만 누르고 베지 않는다
   for (let i = buttons.length - 1; i >= 0; i--) {
     const b = buttons[i];
@@ -393,7 +404,7 @@ function gameLoop(now) {
   const step = frame % STEP_FRAMES;
 
   // ② 계산하기
-  const active = gameState === "playing" || gameState === "break" || gameState === "prep";
+  const active = gameState === "playing" || gameState === "break" || gameState === "prep";   // 시작 화면에서는 멈춰 있다
   if (active) {
     if (hitstop > 0) hitstop -= dt;
     else update(dt, step);
@@ -412,7 +423,8 @@ function gameLoop(now) {
   // ③ 그리기
   buttons = [];
   drawWorld(step);
-  drawHUD();
+  if (gameState === "start") drawStart();   // 시작 화면에서는 HUD 대신 제목과 안내
+  else drawHUD();
   if (gameState === "break" || gameState === "prep") drawBreakPanel();
   if (gameState === "levelup") drawLevelUp();
   if (gameState === "gameover") drawEnd(false);
@@ -432,7 +444,9 @@ function update(dt, step) {
     waveTime += dt;
     while (waveQueue.length && waveQueue[0].t <= waveTime) {
       const s = waveQueue.shift();
-      spawnMonster(s.type, s.x, -30);
+      // 포식수는 전장에 한 마리만. 이미 살아 있으면 굶주린 무리로 바꿔 내보낸다
+      const reaperAlive = monsters.some(m => m.type === "reaper" && !m.dead);
+      spawnMonster(s.type === "reaper" && reaperAlive ? "grunt" : s.type, s.x, -30);
     }
   }
 
@@ -705,12 +719,12 @@ function killMonster(m, source) {
   const p = player;
   if (source === "harvest") { p.harvestBonus += 4; addText(p.x, p.y - 110, "수확 +4", COLOR.gold, 0.8, 20); }
   if (p.downed <= 0 && p.healOnKill) p.hp = Math.min(p.maxHp, p.hp + p.healOnKill);
-  const drops = MONSTER_TYPES[m.type].drop + m.eaten + m.stacks;   // 정수 포식자 계열은 먹었던 정수도, 포식수는 먹은 만큼 더 돌려준다
+  const drops = MONSTER_TYPES[m.type].drop + m.eaten + m.stored * REAPER.payout;   // 정수 포식자는 먹었던 정수를, 포식수는 쌓아 둔 정수를 몇 배로 돌려준다
   const sp = drops > 8 ? 220 : 140;
   for (let n = 0; n < drops; n++) {
     pickups.push({ x: m.x, y: m.y - 4, vx: rand(-sp, sp), vy: rand(-sp, 60), t: 0, life: 14 });
   }
-  if (m.eaten >= 3) addText(m.x, m.y - m.r * 2 - 20, `정수 ${drops}`, COLOR.essence, 1.0, 20);
+  if (m.eaten >= 3 || m.stored > 0) addText(m.x, m.y - m.r * 2 - 20, `정수 ${drops}`, COLOR.essence, 1.0, 20);
   addXp(MONSTER_TYPES[m.type].xp);
 }
 
@@ -876,14 +890,22 @@ function updatePickups(dt) {
 }
 
 /* ---------- 포식수 ----------
-   우선순위: ① 체력 20 이하인 일반 괴수에게 가서 수확 ② (3스택 이상이면) 사령관을 쫓아가 수확
-   ③ 할 일이 없으면 전장 가운데쯤에서 어슬렁거린다. 성벽으로는 가지 않는다 */
-function reaperTarget(m) {
-  let best = null, bestD = Infinity;
+   ① 3스택 전: 병사 사거리 밖에서 일반 괴수(굶주린 무리, 갑각 짐승)를 사냥한다
+   ② 3스택부터: 사령관을 쫓아가 수확으로 공격한다
+      체력이 절반 아래면 주위 괴수에게 가서 통째로 잡아먹고 회복·강화한다
+   성벽으로는 가지 않는다 */
+
+// 병사의 화살이 닿지 않는 높이. 이보다 위(y가 작은 곳)에서만 사냥한다
+function reaperSafeY() {
+  const maxRange = Math.max(...Object.values(SOLDIERS).map(d => d.range));
+  return SOLDIER_FOOT_Y - 20 * SOLDIER_SCALE - maxRange - REAPER.safeMargin;
+}
+
+function nearestPrey(m, types, maxY, maxDist) {
+  let best = null, bestD = maxDist;
   for (const o of monsters) {
-    if (o === m || o.dead || o.y < 0) continue;
-    if (o.type !== "grunt" && o.type !== "brute") continue;   // 일반 괴수만
-    if (o.hp > REAPER.targetHp) continue;
+    if (o === m || o.dead || o.y < 0 || o.y > maxY) continue;
+    if (!types.includes(o.type)) continue;
     const d = dist(m.x, m.y, o.x, o.y);
     if (d < bestD) { bestD = d; best = o; }
   }
@@ -893,56 +915,83 @@ function reaperTarget(m) {
 function updateReaper(m, dt) {
   const p = player;
   const slowMul = m.slow > 0 ? 0.55 : 1;
+  const speed = m.speed * slowMul;
   m.atkTimer -= dt;
+  const angry = m.stacks >= REAPER.angerStacks;
 
-  // ① 수확으로 마무리할 일반 괴수
-  const prey = reaperTarget(m);
-  if (prey) {
-    const d = dist(m.x, m.y, prey.x, prey.y);
-    if (d > m.r + prey.r + REAPER.reach) moveToward(m, prey.x, prey.y, m.speed * slowMul, dt);
-    else if (m.atkTimer <= 0) reaperHarvest(m, prey);
-    m.y = Math.min(m.y, WALL_Y - 120);
-    return;
-  }
-
-  // ② 3스택부터는 사령관을 노린다
-  if (m.stacks >= REAPER.angerStacks && p.downed <= 0) {
-    const d = dist(m.x, m.y, p.x, p.y);
-    if (d > m.r + p.r + REAPER.reach) moveToward(m, p.x, p.y, m.speed * slowMul, dt);
-    else if (m.atkTimer <= 0) {
-      effects.push({ kind: "slash", x: p.x, y: p.y - 30, a: Math.atan2(p.y - m.y, p.x - m.x) + Math.PI, r: 40, half: 1.2, t: 0, dur: 0.25, color: "220, 60, 50" });
-      hurtPlayer(m.harvestDmg, m.x, m.y, 30);
-      m.atkTimer = MONSTER_TYPES.reaper.atkCd;
+  if (angry) {
+    // ② 체력이 절반 아래면 주위 괴수를 잡아먹으러 간다
+    if (m.hp < m.maxHp * REAPER.devourBelow) {
+      const food = nearestPrey(m, ["grunt", "brute", "eater"], WALL_Y, REAPER.devourRange);
+      if (food) {
+        if (dist(m.x, m.y, food.x, food.y) > m.r + food.r + REAPER.reach) moveToward(m, food.x, food.y, speed * 1.2, dt);
+        else if (m.atkTimer <= 0) reaperDevour(m, food);
+        m.y = Math.min(m.y, WALL_Y - 120);
+        return;
+      }
     }
-    m.y = Math.min(m.y, WALL_Y - 120);
-    return;
+    // ② 사령관이 주 목표
+    if (p.downed <= 0) {
+      if (dist(m.x, m.y, p.x, p.y) > m.r + p.r + REAPER.reach) moveToward(m, p.x, p.y, speed, dt);
+      else if (m.atkTimer <= 0) {
+        effects.push({ kind: "slash", x: p.x, y: p.y - 30, a: Math.atan2(p.y - m.y, p.x - m.x) + Math.PI, r: 40, half: 1.2, t: 0, dur: 0.25, color: "200, 40, 45" });
+        hurtPlayer(m.harvestDmg, m.x, m.y, 30);
+        m.atkTimer = MONSTER_TYPES.reaper.atkCd;
+      }
+      m.y = Math.min(m.y, WALL_Y - 120);
+      return;
+    }
   }
 
-  // ③ 할 일이 없으면 가운데 높이에서 좌우로 어슬렁거린다
-  const wanderX = W / 2 + Math.sin(frame * 0.01 + m.x * 0.01) * 180;
-  if (dist(m.x, m.y, wanderX, REAPER.hoverY) > 10) moveToward(m, wanderX, REAPER.hoverY, m.speed * 0.4 * slowMul, dt);
+  // ① 사냥: 병사 사거리 밖에 있는 일반 괴수를 노린다 (체력과 상관없이)
+  const safeY = reaperSafeY();
+  const prey = nearestPrey(m, ["grunt", "brute"], safeY, Infinity);
+  if (prey) {
+    if (dist(m.x, m.y, prey.x, prey.y) > m.r + prey.r + REAPER.reach) moveToward(m, prey.x, prey.y, speed, dt);
+    else if (m.atkTimer <= 0) reaperHarvest(m, prey);
+  } else {
+    // 사냥감이 없으면 협곡 위쪽에서 어슬렁거린다
+    const wx = W / 2 + Math.sin(frame * 0.008 + m.maxHp) * 200;
+    const wy = safeY * 0.6 + Math.sin(frame * 0.013) * 60;
+    moveToward(m, wx, wy, speed * 0.4, dt);
+  }
+  if (!angry) m.y = Math.min(m.y, safeY);   // 3스택 전에는 병사 사거리 안으로 들어가지 않는다
 }
 
-// 포식수의 수확: 대상을 베고, 그 일격으로 쓰러뜨리면 잡아먹고 강해진다.
-// 잡아먹힌 괴수는 정수를 떨어뜨리지 않고, 처치 수와 경험치도 오르지 않는다
+// 포식수의 수확: 일반 괴수는 두 번 베면 잡아먹는다 (첫 번째는 피해만, 두 번째에 잡아먹기)
 function reaperHarvest(m, prey) {
   m.atkTimer = MONSTER_TYPES.reaper.atkCd;
   const ang = Math.atan2(prey.y - m.y, prey.x - m.x);
-  effects.push({ kind: "slash", x: prey.x, y: prey.y - prey.r, a: ang + Math.PI, r: prey.r + 24, half: 1.2, t: 0, dur: 0.25, color: "220, 60, 50" });
+  effects.push({ kind: "slash", x: prey.x, y: prey.y - prey.r, a: ang + Math.PI, r: prey.r + 24, half: 1.2, t: 0, dur: 0.25, color: "200, 40, 45" });
+  prey.reaperHits = (prey.reaperHits || 0) + 1;
+  prey.flash = 0.09;
+  if (prey.reaperHits >= 2) { reaperEat(m, prey, 0); return; }   // 두 번째 수확에 잡아먹는다
   let dmg = m.harvestDmg;
   if (prey.shield > 0) { const a = Math.min(prey.shield, dmg); prey.shield -= a; dmg -= a; }
   prey.hp -= dmg;
-  prey.flash = 0.09;
-  if (prey.hp > 0) return;
+  if (prey.hp <= 0) reaperEat(m, prey, 0);
+}
 
+// 3스택부터 체력이 낮을 때: 가까운 괴수를 통째로 잡아먹는다 (체력과 상관없이)
+function reaperDevour(m, food) {
+  m.atkTimer = MONSTER_TYPES.reaper.atkCd;
+  reaperEat(m, food, m.maxHp * REAPER.devourHeal);
+  addText(m.x, m.y - m.r * 2 - 34, "포식", "#ff6a5a", 1.0, 22);
+}
+
+// 잡아먹기: 스택이 쌓이고, 수확 피해·몸집·체력이 오르고, 먹은 괴수의 정수를 몸속에 쌓아 둔다.
+// 잡아먹힌 괴수는 정수를 떨어뜨리지 않고, 처치 수와 경험치도 오르지 않는다
+function reaperEat(m, prey, heal) {
   prey.dead = true;
+  m.stored += MONSTER_TYPES[prey.type].drop + (prey.eaten || 0);
   m.stacks++;
   m.harvestDmg += REAPER.growDmg;
-  m.r += REAPER.growR;
+  m.r = Math.min(REAPER.maxR, m.r + REAPER.growR);
   m.maxHp += REAPER.growHp;
-  m.hp = Math.min(m.maxHp, m.hp + REAPER.growHp);
+  m.hp = Math.min(m.maxHp, m.hp + REAPER.growHp + heal);
   burst(prey.x, prey.y - prey.r, COLOR.blood, 8);
-  addText(m.x, m.y - m.r * 2 - 14, m.stacks === REAPER.angerStacks ? "포식수가 사령관을 노린다" : `수확 ${m.stacks}`, "#ff6a5a", 1.2, m.stacks === REAPER.angerStacks ? 22 : 18);
+  const angryNow = m.stacks === REAPER.angerStacks;
+  addText(m.x, m.y - m.r * 2 - 14, angryNow ? "포식수가 사령관을 노린다" : `수확 ${m.stacks}`, "#ff6a5a", 1.2, angryNow ? 22 : 18);
 }
 
 /* ---------- 정수 포식자 ----------
@@ -1112,7 +1161,7 @@ function drawWorld(step) {
 
   monsters.sort((a, b) => a.y - b.y);
   for (const m of monsters) if (m.y < player.y) drawMonster(m, step);
-  drawCommander();
+  if (gameState !== "start") drawCommander();   // 시작 화면에서는 사령관을 숨긴다 (안내 글자와 겹쳐서)
   for (const m of monsters) if (m.y >= player.y) drawMonster(m, step);
 
   // 병사의 화살과 노포
@@ -1317,6 +1366,30 @@ function beastShape(s, eye, plates, body) {
   ctx.restore();
 }
 
+// 포식수 등에 자라나는 붉은 정수 결정: 가운데는 하얗게 빛나고, 주위로 은은한 붉은빛이 번진다
+// 은은한 붉은빛은 몸보다 먼저(뒤에) 그린다. 빛 번짐(shadowBlur) 대신 그라데이션이라 가볍다
+function reaperGlow(s, count) {
+  const pulse = 0.75 + 0.25 * Math.sin(frame * 0.06);
+  const R = (22 + count * 3) * s;
+  const g = ctx.createRadialGradient(0, -40 * s, 0, 0, -40 * s, R);
+  g.addColorStop(0, `rgba(220, 40, 45, ${(0.25 + count * 0.04) * pulse})`);
+  g.addColorStop(1, "rgba(220, 40, 45, 0)");
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(0, -40 * s, R, 0, Math.PI * 2); ctx.fill();
+}
+
+function reaperCrystals(s, count) {
+  const pulse = 0.75 + 0.25 * Math.sin(frame * 0.06);
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0 : i / (count - 1) - 0.5;
+    const bx = t * 30 * s, by = -36 * s - (0.5 - Math.abs(t)) * 8 * s, h = (10 + (0.5 - Math.abs(t)) * 12) * s;
+    ctx.fillStyle = "rgba(190, 30, 40, 0.95)";                                   // 붉은 정수
+    ctx.beginPath(); ctx.moveTo(bx - 3.5 * s, by); ctx.lineTo(bx + t * 4 * s, by - h); ctx.lineTo(bx + 3.5 * s, by); ctx.fill();
+    ctx.fillStyle = `rgba(255, 236, 232, ${0.7 + 0.3 * pulse})`;                // 가운데 하얀 하이라이트
+    ctx.beginPath(); ctx.moveTo(bx - 1 * s, by); ctx.lineTo(bx + t * 4 * s, by - h * 0.8); ctx.lineTo(bx + 1 * s, by); ctx.fill();
+  }
+}
+
 function crystals(s, count, glow) {   // 등에 솟은 하늘색 결정
   ctx.save();
   ctx.shadowColor = COLOR.essence; ctx.shadowBlur = 6 + glow * 14;
@@ -1362,16 +1435,11 @@ function drawMonster(m, step) {
       beastShape(s, "#bfe8ff", false);
       if (m.eaten > 0) crystals(s, Math.min(m.eaten, 5), 0);
     }
-  } else if (m.type === "reaper") {   // 붉은 몸, 쌓은 스택만큼 등에 붉은 가시
+  } else if (m.type === "reaper") {   // 검붉은 몸, 쌓은 스택만큼 등에 붉은 정수 결정
     const s = m.r / 18;
-    beastShape(s, "#ffb08a", false, "#6e1c20");
-    if (!flashing) {
-      ctx.fillStyle = "#c8443a";
-      for (let i = 0; i < Math.min(m.stacks, 6); i++) {
-        const bx = (i - (Math.min(m.stacks, 6) - 1) / 2) * 7 * s;
-        ctx.beginPath(); ctx.moveTo(bx - 3 * s, -38 * s); ctx.lineTo(bx, -50 * s); ctx.lineTo(bx + 3 * s, -38 * s); ctx.fill();
-      }
-    }
+    if (!flashing && m.stacks > 0) reaperGlow(s, Math.min(m.stacks, 6));
+    beastShape(s, "#ff4a3d", false, "#2e0d11");
+    if (!flashing && m.stacks > 0) reaperCrystals(s, Math.min(m.stacks, 6));
   } else if (m.type === "crystal") {
     const s = m.r / 18;
     const glow = m.charge > 0 ? 1 - m.charge / EAT.beamCharge : 0;
@@ -1568,6 +1636,44 @@ function drawLevelUp() {
   });
 }
 
+// 시작 화면: 제목, 세계관, 목표, 조작법, 시작 안내
+function startGame() {
+  resetGame();                 // 시작 시각, 정수, 병사 등을 처음 상태로 (휴식 "전열 정비"부터 시작)
+  keys[" "] = false; dashRequested = false;   // 시작할 때 누른 키가 대시로 이어지지 않게
+}
+
+function drawStart() {
+  ctx.fillStyle = "rgba(6, 8, 12, 0.72)"; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "center";
+  ctx.fillStyle = COLOR.gold; ctx.font = `700 64px ${FONT}`;
+  ctx.fillText("프리마 아키에스", W / 2, 330);
+  ctx.fillStyle = "rgba(233, 228, 214, 0.65)"; ctx.font = `400 22px ${FONT}`;
+  ctx.fillText("발리스 마그나 최전선", W / 2, 372);
+
+  const story = [
+    "인간의 땅과 괴수의 땅 사이에는",
+    "어떤 군단도 넘지 못하는 산맥이 있다.",
+    "길은 단 하나, 대협곡 발리스 마그나.",
+    "서로를 잡아먹던 괴수들이 마침내 총력전을 시작했다.",
+  ];
+  ctx.fillStyle = COLOR.ink; ctx.font = `400 23px ${FONT}`;
+  story.forEach((line, i) => ctx.fillText(line, W / 2, 470 + i * 38));
+
+  ctx.fillStyle = COLOR.gold; ctx.font = `700 26px ${FONT}`;
+  ctx.fillText("목표: 15웨이브 동안 성벽을 지켜라", W / 2, 670);
+
+  ctx.fillStyle = "rgba(233, 228, 214, 0.75)"; ctx.font = `400 18px ${FONT}`;
+  ctx.fillText("이동 WASD   조준 마우스   베기 클릭(누르고 있기)", W / 2, 740);
+  ctx.fillText("대시 Space   스킬 Q·E (레벨업으로 습득)", W / 2, 770);
+  ctx.fillText("휴식 시간에 성벽 위 빈자리를 눌러 병사 배치", W / 2, 800);
+
+  // "아무 키나 눌러 시작"은 천천히 깜빡인다
+  ctx.globalAlpha = 0.45 + 0.55 * Math.abs(Math.sin(frame * 0.04));
+  ctx.fillStyle = COLOR.ink; ctx.font = `700 24px ${FONT}`;
+  ctx.fillText("아무 키나 눌러 시작", W / 2, 900);
+  ctx.globalAlpha = 1;
+}
+
 // 게임 오버와 승리
 function drawEnd(victory) {
   ctx.fillStyle = "rgba(4, 6, 10, 0.75)"; ctx.fillRect(0, 0, W, H);
@@ -1594,6 +1700,7 @@ for (const name of names) {
     loaded = loaded + 1;
     if (loaded === names.length) {
       resetGame();
+      gameState = "start";     // 처음에는 시작 화면을 보여 준다
       lastTime = performance.now();
       requestAnimationFrame(gameLoop);
     }
