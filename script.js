@@ -79,13 +79,16 @@ const PREP_TIME = 30;       // 5·10웨이브 뒤 정비 시간(초). 상점이 
 const START_ESSENCE = 30;   // 처음 가진 정수
 const EATER_FROM_WAVE = 6;  // 정수 포식자는 이 웨이브부터 나온다
 const REAPER_FROM_WAVE = 3; // 포식수는 이 웨이브부터 나온다
+const SPITTER_FROM_WAVE = 3; // 산성 토사체는 이 웨이브부터 나온다
 
+// 웨이브 제목. 그 웨이브에 처음 나오는 괴수를 암시한다
+// (2 갑각 짐승, 3 산성 토사체·포식수, 6 정수 포식자)
 const WAVE_TITLES = [
-  "굶주린 무리가 협곡을 내려온다", "발 빠른 것들이 섞여 있다", "바람에 산성 냄새가 실려 온다",
-  "갑각이 협곡 벽을 긁는다", "협곡이 울린다", "버려진 무리가 다시 몰려온다",
+  "굶주린 무리가 협곡을 내려온다", "갑각이 협곡 벽을 긁는다", "바람에 산성 냄새가 실려 온다",
+  "붉은 그림자가 무리를 사냥한다", "협곡이 울린다", "정수 냄새를 맡은 것들이 몰려온다",
   "떠밀린 것들이 성벽을 노린다", "협곡 입구가 검게 물든다", "살아남은 강자들이 움직인다",
   "배고픈 울음이 가까워진다", "왕의 그림자 아래 무리가 모인다", "협곡 전체가 숨을 죽인다",
-  "버림받은 것들의 마지막 돌격", "대지가 왕의 발걸음에 떨린다", "괴수왕",
+  "버림받은 것들의 마지막 돌격", "대지가 왕의 발걸음에 떨린다", "왕의 무리가 마지막 돌격을 시작한다",
 ];
 
 // 괴수 종류별 값
@@ -98,6 +101,8 @@ const MONSTER_TYPES = {
   brute:   { r: 36, hp: 120, shield: 30, mass: 4, speed: 1.4,      wallDmg: 150, drop: 4, xp: 5, aggro: 110, dmg: 18, atkCd: 1.6 },
   eater:   { r: 15, hp: 40,  mass: 0.8, speed: 90,                 wallDmg: 50,  drop: 2, xp: 3 },
   reaper:  { r: 18, hp: 60,  mass: 1.5, speed: 120,                wallDmg: 0,   drop: 3, xp: 6, dmg: 20, atkCd: 3 },
+  // 산성 토사체: 원거리. 사거리(range)만큼 떨어진 곳에 멈춰서 산성액을 뱉는다. acidWall = 성벽에 맞았을 때 피해
+  spitter: { r: 16, hp: 26,  mass: 1,  speed: 55,                  wallDmg: 50,  drop: 2, xp: 2, aggro: 280, dmg: 7, atkCd: 2.2, range: 250, acidWall: 12 },
   crystal: { r: 46, hp: 280, shield: 90, mass: 12, speed: 40, dmg: 24, atkCd: 1.4, wallDmg: 250, drop: 10, xp: 20 },
 };
 
@@ -263,11 +268,13 @@ const SOUNDS = {
   essence: () => tone(1050, 1600, 0.07, "sine", 0.06),                          // 정수 줍기
   wave:    () => { tone(196, 196, 0.6, "triangle", 0.12); tone(294, 294, 0.6, "triangle", 0.08, false, 0.12); },   // 웨이브 시작 (뿔나팔)
   levelup: () => [523, 659, 784].forEach((f, i) => tone(f, f, 0.18, "sine", 0.09, false, i * 0.08)),               // 레벨업
+  acid:    () => tone(600, 250, 0.12, null, 0.08, true),                          // 산성액이 성벽에 튐
+  spit:    () => tone(500, 900, 0.08, "sine", 0.05),                            // 산성액을 뱉음
   beam:    () => { tone(1200, 200, 0.45, "sawtooth", 0.08); tone(3000, 500, 0.4, null, 0.10, true); },             // 결정 포식수 빔
   over:    () => [392, 330, 262].forEach((f, i) => tone(f, f * 0.98, 0.35, "triangle", 0.12, false, i * 0.22)),     // 게임 오버
   victory: () => [392, 494, 587, 784].forEach((f, i) => tone(f, f, 0.3, "triangle", 0.11, false, i * 0.15)),       // 승리
 };
-const SOUND_GAP = { essence: 0.05, hit: 0.04, kill: 0.05, blocked: 0.12, swing: 0.05 };   // 이 간격(초)보다 촘촘하면 생략
+const SOUND_GAP = { spit: 0.08, acid: 0.08, essence: 0.05, hit: 0.04, kill: 0.05, blocked: 0.12, swing: 0.05 };   // 이 간격(초)보다 촘촘하면 생략
 
 function playSound(name) {
   if (muted || !audioCtx || audioCtx.state !== "running") return;
@@ -289,6 +296,7 @@ let player;                   // 사령관 (위치, 체력, 특전으로 바뀐 
 let monsters = [];            // 괴수들
 let pickups = [];             // 바닥에 떨어진 정수들
 let projectiles = [];         // 병사가 쏜 화살과 노포
+let acids = [];               // 산성 토사체가 뱉은 산성액
 let effects = [];             // 베기 궤적, 대시 잔상, 떠오르는 글자 같은 연출
 let slots = [];               // 성벽 위 병사 자리: { x, unlocked, soldier }
 
@@ -333,6 +341,7 @@ function resetGame() {
   monsters = [];
   pickups = [];
   projectiles = [];
+  acids = [];
   effects = [];
   slots = SLOT_X.map(x => ({ x: x, unlocked: false, soldier: null }));
   for (let i = 0; i < START_SLOTS; i++) slots[SLOT_UNLOCK_ORDER[i]].unlocked = true;
@@ -367,6 +376,7 @@ function buildWave(n) {
   if (n >= 2) pool.push({ type: "brute", cost: 4, w: 1 + n * 0.1 });
   if (n >= EATER_FROM_WAVE) pool.push({ type: "eater", cost: 3, w: 0.9 });
   if (n >= REAPER_FROM_WAVE) pool.push({ type: "reaper", cost: 4, w: 0.5 });
+  if (n >= SPITTER_FROM_WAVE) pool.push({ type: "spitter", cost: 2, w: 1.6 });
   const totalW = pool.reduce((s, p) => s + p.w, 0);
 
   let t = 1.5;
@@ -543,6 +553,7 @@ function update(dt, step) {
   // 괴수 이동
   for (const m of monsters) {
     m.flash = Math.max(0, m.flash - dt);
+    m.spitT = Math.max(0, (m.spitT || 0) - dt);
     m.slow = Math.max(0, m.slow - dt);
     m.deflectT = Math.max(0, m.deflectT - dt);
     m.x += m.kvx * dt; m.y += m.kvy * dt;          // 넉백
@@ -551,12 +562,14 @@ function update(dt, step) {
     if (m.type === "eater") { updateEater(m, dt); continue; }
     if (m.type === "crystal") { updateCrystal(m, dt); continue; }
     if (m.type === "reaper") { updateReaper(m, dt); continue; }
+    if (m.type === "spitter") { updateSpitter(m, dt); continue; }
     updateMelee(m, step, dt);
   }
 
   separate();
   updateSoldiers(dt);
   updateProjectiles(dt);
+  updateAcids(dt);
 
   // 괴수가 성벽에 닿으면: 성벽 체력을 깎고 그 괴수는 사라진다
   for (const m of monsters) {
@@ -588,6 +601,48 @@ function update(dt, step) {
 
 // ---------- 굶주린 무리, 갑각 짐승 ----------
 // 사령관이 aggro 거리 안에 있으면 쫓아가고, 몸이 닿으면 atkCd초마다 공격한다. 아니면 성벽으로 내려간다
+// ---------- 산성 토사체 (원거리) ----------
+// 사령관이 aggro 안에 있으면: 사거리까지 다가가서 사령관에게 산성액을 뱉는다
+// 아니면: 성벽이 사거리 안에 들어올 때까지 내려와서 성벽에 뱉는다 (성벽에 몸으로 닿지 않는다)
+function updateSpitter(m, dt) {
+  const t = MONSTER_TYPES.spitter, p = player;
+  const speed = m.speed * (m.slow > 0 ? 0.55 : 1);
+  m.atkTimer -= dt;
+  const dp = dist(m.x, m.y, p.x, p.y);
+  if (p.downed <= 0 && dp < t.aggro) {
+    if (dp > t.range * 0.8) moveToward(m, p.x, p.y, speed, dt);
+    else if (m.atkTimer <= 0) { shootAcid(m, p.x, p.y - 20, t.dmg); m.atkTimer = t.atkCd; }
+  } else {
+    if (WALL_Y - m.y > t.range * 0.85) m.y += speed * dt;
+    else if (m.atkTimer <= 0) { shootAcid(m, m.x, WALL_Y + 10, t.dmg); m.atkTimer = t.atkCd; }
+  }
+}
+
+function shootAcid(m, tx, ty, dmg) {
+  const sx = m.x, sy = m.y - m.r * 1.2;
+  const d = dist(sx, sy, tx, ty) || 1;
+  playSound("spit");
+  acids.push({ x: sx, y: sy, vx: (tx - sx) / d * 300, vy: (ty - sy) / d * 300, dmg: dmg, r: 7, life: 2.5 });
+  m.spitT = 0.25;   // 뱉는 순간 몸을 살짝 움츠린다 (그리기용)
+}
+
+// 산성액: 사령관에게 맞으면 피해. 대시 무적 중에는 그대로 뚫고 지나간다. 성벽 높이에 닿으면 성벽 피해
+function updateAcids(dt) {
+  const p = player;
+  for (const a of acids) {
+    a.x += a.vx * dt; a.y += a.vy * dt; a.life -= dt;
+    if (p.downed <= 0 && dist(a.x, a.y, p.x, p.y - 20) < a.r + p.r) {
+      if (hurtPlayer(a.dmg, a.x, a.y, 8)) { a.life = 0; burst(a.x, a.y, "#a6c24a", 5); }
+    } else if (a.y >= WALL_Y + 8) {
+      wallHp = Math.max(0, wallHp - MONSTER_TYPES.spitter.acidWall);
+      a.life = 0;
+      burst(a.x, WALL_Y + 4, "#a6c24a", 5);
+      playSound("acid");
+    }
+  }
+  acids = acids.filter(a => a.life > 0);
+}
+
 function updateMelee(m, step, dt) {
   const t = MONSTER_TYPES[m.type], p = player;
   const slowMul = m.slow > 0 ? 0.55 : 1;          // 포효에 맞으면 느려진다
@@ -1017,7 +1072,7 @@ function updateReaper(m, dt) {
   if (angry) {
     // ② 체력이 절반 아래면 주위 괴수를 잡아먹으러 간다
     if (m.hp < m.maxHp * REAPER.devourBelow) {
-      const food = nearestPrey(m, ["grunt", "brute", "eater"], WALL_Y, REAPER.devourRange);
+      const food = nearestPrey(m, ["grunt", "brute", "spitter", "eater"], WALL_Y, REAPER.devourRange);
       if (food) {
         if (dist(m.x, m.y, food.x, food.y) > m.r + food.r + REAPER.reach) moveToward(m, food.x, food.y, speed * 1.2, dt);
         else if (m.atkTimer <= 0) reaperDevour(m, food);
@@ -1040,7 +1095,7 @@ function updateReaper(m, dt) {
 
   // ① 사냥: 병사 사거리 밖에 있는 일반 괴수를 노린다 (체력과 상관없이)
   const safeY = reaperSafeY();
-  const prey = nearestPrey(m, ["grunt", "brute"], safeY, Infinity);
+  const prey = nearestPrey(m, ["grunt", "brute", "spitter"], safeY, Infinity);
   if (prey) {
     if (dist(m.x, m.y, prey.x, prey.y) > m.r + prey.r + REAPER.reach) moveToward(m, prey.x, prey.y, speed, dt);
     else if (m.atkTimer <= 0) reaperHarvest(m, prey);
@@ -1259,6 +1314,15 @@ function drawWorld(step) {
   for (const m of monsters) if (m.y < player.y) drawMonster(m, step);
   if (gameState !== "start") drawCommander();   // 시작 화면에서는 사령관을 숨긴다 (안내 글자와 겹쳐서)
   for (const m of monsters) if (m.y >= player.y) drawMonster(m, step);
+
+  // 산성액: 연두색 방울 + 은은한 빛 (그라데이션)
+  for (const a of acids) {
+    const g = ctx.createRadialGradient(a.x, a.y, 0, a.x, a.y, a.r * 2.4);
+    g.addColorStop(0, "rgba(190, 220, 90, 0.55)"); g.addColorStop(1, "rgba(190, 220, 90, 0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(a.x, a.y, a.r * 2.4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#a6c24a"; ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(240, 255, 200, 0.8)"; ctx.beginPath(); ctx.arc(a.x - 2, a.y - 2, a.r * 0.35, 0, Math.PI * 2); ctx.fill();
+  }
 
   // 병사의 화살과 노포
   for (const pr of projectiles) {
@@ -1515,7 +1579,7 @@ function drawMonster(m, step) {
     ctx.beginPath(); ctx.moveTo(0, -m.r); ctx.lineTo(m.aimX * 1500, -m.r + m.aimY * 1500); ctx.stroke();
   }
 
-  const coded = m.type === "eater" || m.type === "crystal" || m.type === "reaper";   // 코드로 그린 괴수인가
+  const coded = m.type === "eater" || m.type === "crystal" || m.type === "reaper" || m.type === "spitter";   // 코드로 그린 괴수인가
   if (m.flash > 0) { if (coded) flashing = true; else ctx.filter = "brightness(3)"; }
   if (m.type === "eater") {
     const s = m.r / 18;
@@ -1530,6 +1594,15 @@ function drawMonster(m, step) {
     } else {
       beastShape(s, "#bfe8ff", false);
       if (m.eaten > 0) crystals(s, Math.min(m.eaten, 5), 0);
+    }
+  } else if (m.type === "spitter") {   // 산성 토사체: 짙은 올리브색 몸, 연두색 눈, 입가에 산성 방울
+    const s = (m.r / 18) * 0.95;
+    if (m.spitT > 0) ctx.scale(1.08, 0.9);   // 뱉는 순간 움츠림
+    beastShape(s, "#c8e06a", false, "#1d2412");
+    if (!flashing) {
+      ctx.fillStyle = "#a6c24a";
+      ctx.beginPath(); ctx.arc(0, -8 * s, 3 * s, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(3 * s, -3 * s, 1.6 * s, 0, Math.PI * 2); ctx.fill();   // 떨어지는 방울
     }
   } else if (m.type === "reaper") {   // 검붉은 몸, 쌓은 스택만큼 등에 붉은 정수 결정
     const s = m.r / 18;
