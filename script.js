@@ -197,6 +197,85 @@ const COLOR = { beast: "#10151d", essence: "#8fd8ff", shield: "#c9d6e6", blood: 
 const FONT = '"Gowun Batang", serif';
 
 const showHitbox = false;    // true로 바꾸면 충돌 판정에 쓰는 원과 베기 범위가 빨간 선으로 보인다
+let showDebug = false;       // 디버그 표시 (7장). F3 키로 켜고 끈다. 켜면 히트박스도 같이 보인다. 제출할 때는 false
+
+// =====================================================
+// 최고 기록 (8장) — localStorage에 저장해서 새로고침해도 남는다
+// 꺼낸 값은 글자라서 Number()로 숫자로 바꾼다. 없으면 0
+// =====================================================
+function loadNumber(key) {
+  try { return Number(localStorage.getItem(key)) || 0; } catch (e) { return 0; }   // 저장소를 못 쓰는 환경(시크릿 모드 등)에서도 멈추지 않게
+}
+function saveNumber(key, value) {
+  try { localStorage.setItem(key, value); } catch (e) { /* 저장 못 해도 게임은 계속 */ }
+}
+let highScore = loadNumber("primaHighScore");   // 최고 점수 = 가장 많이 처치한 수
+let bestWave = loadNumber("primaBestWave");     // 가장 멀리 간 웨이브
+let newRecord = false;                          // 이번 판에 최고 점수를 새로 세웠는가
+
+// =====================================================
+// 효과음 (8장) — 소리 파일 대신 브라우저의 Web Audio로 코드에서 직접 만든다 (외부 에셋 없음)
+// 브라우저는 사용자가 키나 클릭을 하기 전에는 소리를 막는다 → 시작 화면에서 처음 누를 때 소리 장치를 켠다
+// =====================================================
+let audioCtx = null;
+let muted = false;                 // M 키로 음소거
+const lastPlayed = {};             // 같은 소리가 너무 촘촘히 겹치지 않게 마지막 재생 시각을 기억한다
+
+function initAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; }
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}
+
+// 소리 하나: 높이(freq)에서 끝 높이(to)로 dur초 동안 미끄러지며 작아진다. noise면 바람 소리 같은 잡음
+function tone(freq, to, dur, type, vol, noise, delay = 0) {
+  const t0 = audioCtx.currentTime + delay;
+  const gain = audioCtx.createGain();
+  gain.gain.setValueAtTime(vol, t0);
+  gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  gain.connect(audioCtx.destination);
+  let src;
+  if (noise) {
+    const len = Math.floor(audioCtx.sampleRate * dur);
+    const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    src = audioCtx.createBufferSource(); src.buffer = buf;
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = "bandpass"; filter.frequency.setValueAtTime(freq, t0); filter.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+    src.connect(filter); filter.connect(gain);
+  } else {
+    src = audioCtx.createOscillator(); src.type = type;
+    src.frequency.setValueAtTime(freq, t0); src.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+    src.connect(gain);
+  }
+  src.start(t0); src.stop(t0 + dur + 0.02);
+}
+
+const SOUNDS = {
+  swing:   () => tone(2400, 700, 0.09, null, 0.10, true),                        // 베기 (휙)
+  hit:     () => { tone(160, 60, 0.10, "square", 0.10); tone(900, 300, 0.06, null, 0.12, true); },   // 타격 (퍽)
+  kill:    () => tone(320, 90, 0.16, "triangle", 0.12),                         // 처치
+  shield:  () => tone(1800, 900, 0.18, "square", 0.06),                         // 보호막 파괴
+  blocked: () => tone(1400, 1200, 0.05, "square", 0.03),                        // 화살이 보호막에 막힘
+  hurt:    () => tone(220, 110, 0.20, "sawtooth", 0.10),                        // 사령관 피격
+  essence: () => tone(1050, 1600, 0.07, "sine", 0.06),                          // 정수 줍기
+  wave:    () => { tone(196, 196, 0.6, "triangle", 0.12); tone(294, 294, 0.6, "triangle", 0.08, false, 0.12); },   // 웨이브 시작 (뿔나팔)
+  levelup: () => [523, 659, 784].forEach((f, i) => tone(f, f, 0.18, "sine", 0.09, false, i * 0.08)),               // 레벨업
+  beam:    () => { tone(1200, 200, 0.45, "sawtooth", 0.08); tone(3000, 500, 0.4, null, 0.10, true); },             // 결정 포식수 빔
+  over:    () => [392, 330, 262].forEach((f, i) => tone(f, f * 0.98, 0.35, "triangle", 0.12, false, i * 0.22)),     // 게임 오버
+  victory: () => [392, 494, 587, 784].forEach((f, i) => tone(f, f, 0.3, "triangle", 0.11, false, i * 0.15)),       // 승리
+};
+const SOUND_GAP = { essence: 0.05, hit: 0.04, kill: 0.05, blocked: 0.12, swing: 0.05 };   // 이 간격(초)보다 촘촘하면 생략
+
+function playSound(name) {
+  if (muted || !audioCtx || audioCtx.state !== "running") return;
+  const now = audioCtx.currentTime;
+  if (now - (lastPlayed[name] || -1) < (SOUND_GAP[name] || 0)) return;
+  lastPlayed[name] = now;
+  try { SOUNDS[name](); } catch (e) { /* 소리가 실패해도 게임은 계속 */ }
+}
 
 // =====================================================
 // 게임 상태 (계속 바뀌는 값들). 처음 값은 resetGame()에서 넣는다
@@ -268,6 +347,7 @@ function resetGame() {
   soldierDmgMul = 1; trainCount = 0;
   startTime = Date.now();
   survived = 0;
+  newRecord = false;
   shake = 0; hitstop = 0;
   dashRequested = false; skillRequested = [false, false];
 
@@ -311,6 +391,7 @@ function startNextWave() {
   waveTime = 0;
   gameState = "playing";
   banner = { title: wave === LAST_WAVE ? "최후의 웨이브" : `웨이브 ${wave}`, text: WAVE_TITLES[wave - 1], t: 0, dur: 2.8 };
+  playSound("wave");
 }
 
 function spawnMonster(type, x, y) {
@@ -339,9 +420,14 @@ let mouseX = 400, mouseY = 400;
 let buttons = [];     // 이번 프레임에 그려진 버튼들 (클릭 판정용)
 
 document.addEventListener("keydown", function (e) {
-  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) e.preventDefault();
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " ", "F3"].includes(e.key)) e.preventDefault();
   keys[e.key] = true;
   if (e.repeat) return;
+  initAudio();   // 첫 키 입력에서 소리 장치를 켠다 (브라우저 소리 제한)
+
+  // 어느 화면에서든: M 음소거, F3 디버그 표시
+  if (e.key === "m" || e.key === "M") { muted = !muted; return; }
+  if (e.key === "F3") { showDebug = !showDebug; return; }
 
   // 시작 화면: 아무 키나 누르면 시작한다
   if (gameState === "start") { startGame(); return; }
@@ -371,6 +457,7 @@ canvas.addEventListener("mousemove", function (e) {
 canvas.addEventListener("mousedown", function (e) {
   const pos = toCanvasPos(e);
   mouseX = pos.x; mouseY = pos.y;
+  initAudio();
   if (gameState === "start") { startGame(); return; }   // 시작 화면에서는 클릭으로도 시작
   // 버튼 위를 눌렀으면 버튼만 누르고 베지 않는다
   for (let i = buttons.length - 1; i >= 0; i--) {
@@ -394,13 +481,15 @@ window.addEventListener("blur", function () {
 let lastTime = performance.now();
 
 function gameLoop(now) {
-  const dt = Math.min((now - lastTime) / 1000, 1 / 30);
+  const rawDt = (now - lastTime) / 1000;           // 실제로 흐른 시간 (디버그 FPS용)
+  const dt = Math.min(rawDt, 1 / 30);
   lastTime = now;
 
   // ① 지우기
   ctx.clearRect(0, 0, W, H);
 
   frame = frame + 1;
+  fps = fps * 0.95 + (1 / Math.max(rawDt, 0.001)) * 0.05;   // 부드럽게 평균 낸 초당 프레임 수 (디버그 표시용)
   const step = frame % STEP_FRAMES;
 
   // ② 계산하기
@@ -428,6 +517,7 @@ function gameLoop(now) {
   if (gameState === "break" || gameState === "prep") drawBreakPanel();
   if (gameState === "levelup") drawLevelUp();
   if (gameState === "gameover") drawEnd(false);
+  if (showDebug) drawDebug();
   if (gameState === "victory") drawEnd(true);
 
   // ④ 다음 프레임 예약. 게임이 끝나도 루프는 멈추지 않는다
@@ -481,9 +571,9 @@ function update(dt, step) {
   updatePickups(dt);
 
   // 상태 바꾸기
-  if (wallHp <= 0) { gameState = "gameover"; return; }
+  if (wallHp <= 0) { endRun(false); return; }
   if (gameState === "playing" && waveQueue.length === 0 && monsters.length === 0) {
-    if (wave >= LAST_WAVE) { gameState = "victory"; return; }
+    if (wave >= LAST_WAVE) { endRun(true); return; }
     const prep = wave % 5 === 0;               // 5·10웨이브 뒤에는 정비 시간
     gameState = prep ? "prep" : "break";
     breakTimer = prep ? PREP_TIME : BREAK_TIME;
@@ -609,6 +699,7 @@ function slash() {
   }
   effects.push({ kind: "slash", x: p.x, y: p.y - 18, a: p.aim, r: a.range, half: a.half, t: 0, dur: 0.16,
                  color: p.frenzy > 0 ? "255, 150, 120" : "255, 244, 200" });
+  playSound(hit ? "hit" : "swing");
   if (hit) { hitstop = Math.max(hitstop, 0.045); shake = Math.max(shake, 3); }
 }
 
@@ -660,6 +751,7 @@ function hurtPlayer(dmg, fromX, fromY, knock = 0) {
   if (p.downed > 0 || p.invuln > 0) return false;
   p.hp -= dmg; p.invuln = 0.35; p.flash = 0.12;
   shake = Math.max(shake, 6);
+  playSound("hurt");
   addText(p.x, p.y - 100, "-" + Math.round(dmg), "#ff8a7a", 0.7, 20);
   burst(p.x, p.y - 36, COLOR.blood, 6);
   if (knock) {
@@ -691,7 +783,7 @@ function addText(x, y, text, color, dur, size) {
 function damageMonster(m, dmg, fromX, fromY, force, source, ranged = false) {
   if (m.dead) return true;
   if (m.shield > 0 && ranged) {
-    if (m.deflectT <= 0) { addText(m.x, m.y - m.r * 2 - 10, "막힘", COLOR.shield, 0.6, 16); m.deflectT = 0.5; }
+    if (m.deflectT <= 0) { addText(m.x, m.y - m.r * 2 - 10, "막힘", COLOR.shield, 0.6, 16); m.deflectT = 0.5; playSound("blocked"); }
     return false;
   }
   if (m.shield > 0) {
@@ -700,6 +792,7 @@ function damageMonster(m, dmg, fromX, fromY, force, source, ranged = false) {
     dmg -= absorbed;
     if (m.shield <= 0) {
       addText(m.x, m.y - m.r * 2 - 22, "보호막 파괴", COLOR.shield, 1.0, 20);
+      playSound("shield");
       shake = Math.max(shake, 4);
     }
   }
@@ -716,6 +809,7 @@ function damageMonster(m, dmg, fromX, fromY, force, source, ranged = false) {
 function killMonster(m, source) {
   m.dead = true;
   kills = kills + 1;
+  playSound("kill");
   const p = player;
   if (source === "harvest") { p.harvestBonus += 4; addText(p.x, p.y - 110, "수확 +4", COLOR.gold, 0.8, 20); }
   if (p.downed <= 0 && p.healOnKill) p.hp = Math.min(p.maxHp, p.hp + p.healOnKill);
@@ -744,6 +838,7 @@ function openLevelUp() {
   resumeState = gameState;
   gameState = "levelup";
   mouseDown = false;
+  playSound("levelup");
   const p = player;
   const avail = PERKS.filter(k => !k.available || k.available(p));
   const choices = shuffle(avail).slice(0, 3);
@@ -884,7 +979,7 @@ function updatePickups(dt) {
       if (k.y > WALL_Y + 20) k.collected = true;
     }
     k.x += k.vx * dt; k.y += k.vy * dt;
-    if (k.collected) essenceCount = essenceCount + 1;
+    if (k.collected) { essenceCount = essenceCount + 1; playSound("essence"); }
   }
   pickups = pickups.filter(k => !k.collected && !k.eaten && k.t < k.life);
 }
@@ -1100,6 +1195,7 @@ function updateCrystal(m, dt) {
 }
 
 function fireBeam(m) {
+  playSound("beam");
   const p = player;
   const sx = m.x, sy = m.y - m.r;
   let ex, ey;
@@ -1133,8 +1229,8 @@ function drawSprite(name, x, y) {
   ctx.drawImage(images[name], x - FOOT[name].x, y - FOOT[name].y);
 }
 
-function drawCircle(x, y, r) {   // 충돌 판정용 원 (showHitbox가 true일 때만)
-  if (!showHitbox) return;
+function drawCircle(x, y, r) {   // 충돌 판정용 원 (showHitbox나 showDebug가 켜졌을 때만)
+  if (!showHitbox && !showDebug) return;
   ctx.strokeStyle = "red"; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
 }
@@ -1196,7 +1292,7 @@ function drawWorld(step) {
     }
   }
 
-  if (showHitbox) {
+  if (showHitbox || showDebug) {
     const p = player, a = atkStats(p);
     ctx.strokeStyle = "red"; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.arc(p.x, p.y, a.range, p.aim - a.half, p.aim + a.half); ctx.closePath(); ctx.stroke();
@@ -1543,8 +1639,12 @@ function drawHUD() {
   }
   ctx.textAlign = "left"; ctx.fillStyle = COLOR.ink; ctx.font = `700 22px ${FONT}`;
   ctx.fillText(`처치 ${kills}`, 30, 42);
-  ctx.textAlign = "right"; ctx.font = `700 22px ${FONT}`;
+  ctx.fillStyle = "rgba(233, 228, 214, 0.55)"; ctx.font = `400 15px ${FONT}`;
+  ctx.fillText(`최고 ${Math.max(highScore, kills)}`, 30, 64);
+  ctx.textAlign = "right"; ctx.fillStyle = COLOR.ink; ctx.font = `700 22px ${FONT}`;
   ctx.fillText(`Lv ${level}`, W - 30, 42);
+  ctx.fillStyle = "rgba(233, 228, 214, 0.55)"; ctx.font = `400 15px ${FONT}`;
+  ctx.fillText(muted ? "음소거 (M)" : "소리 켜짐 (M)", W - 30, 64);
 
   // 아래쪽 패널
   const panelY = WALL_Y + 80;
@@ -1672,6 +1772,41 @@ function drawStart() {
   ctx.fillStyle = COLOR.ink; ctx.font = `700 24px ${FONT}`;
   ctx.fillText("아무 키나 눌러 시작", W / 2, 900);
   ctx.globalAlpha = 1;
+  ctx.fillStyle = "rgba(233, 228, 214, 0.6)"; ctx.font = `400 18px ${FONT}`;
+  if (highScore > 0) ctx.fillText(`최고 점수: 처치 ${highScore}   최고 웨이브 ${bestWave}`, W / 2, 950);
+  ctx.globalAlpha = 1;
+}
+
+// 디버그 표시 (7장): 지금 게임 안의 숫자를 화면에 띄운다. F3으로 켜고 끈다
+let fps = 60;
+function drawDebug() {
+  const lines = [
+    `gameState: ${gameState}`,
+    `웨이브: ${wave}  남은 등장: ${waveQueue.length}  휴식: ${breakTimer.toFixed(1)}`,
+    `사령관 x: ${player.x.toFixed(0)}  y: ${player.y.toFixed(0)}  체력: ${Math.round(player.hp)}`,
+    `괴수: ${monsters.length}  화살: ${projectiles.length}  정수(바닥): ${pickups.length}`,
+    `점수(처치): ${kills}  최고: ${highScore}  성벽: ${wallHp}`,
+    `FPS: ${fps.toFixed(0)}`,
+  ];
+  const top = 340;   // 웨이브 배너(200~320) 아래
+  ctx.fillStyle = "rgba(0, 0, 0, 0.65)"; ctx.fillRect(10, top, 360, lines.length * 20 + 14);
+  ctx.fillStyle = "#7CFC9A"; ctx.font = "14px monospace"; ctx.textAlign = "left";
+  lines.forEach((l, i) => ctx.fillText(l, 20, top + 20 + i * 20));
+}
+
+// 판이 끝났을 때: 상태를 바꾸고, 최고 기록을 갱신해 저장한다
+function endRun(victory) {
+  gameState = victory ? "victory" : "gameover";
+  newRecord = kills > highScore;
+  if (newRecord) {
+    highScore = kills;
+    saveNumber("primaHighScore", highScore);
+  }
+  if (wave > bestWave) {
+    bestWave = wave;
+    saveNumber("primaBestWave", bestWave);
+  }
+  playSound(victory ? "victory" : "over");
 }
 
 // 게임 오버와 승리
@@ -1682,10 +1817,13 @@ function drawEnd(victory) {
   ctx.fillText(victory ? "협곡을 지켜 냈다" : "성벽이 무너졌다", W / 2, 540);
   ctx.fillStyle = COLOR.ink; ctx.font = `400 26px ${FONT}`;
   ctx.fillText(`최종 점수: 처치 ${kills}`, W / 2, 610);
-  ctx.fillText(victory ? `${survived}초 동안 15웨이브를 버텼다` : `웨이브 ${wave}에서 ${survived}초 버텼다`, W / 2, 650);
-  ctx.fillText(`사령관 레벨 ${level}`, W / 2, 690);
+  ctx.fillStyle = newRecord ? COLOR.gold : COLOR.ink;
+  ctx.fillText(newRecord ? `신기록! 최고 점수 ${highScore}` : `최고 점수: 처치 ${highScore}`, W / 2, 650);
+  ctx.fillStyle = COLOR.ink;
+  ctx.fillText(victory ? `${survived}초 동안 15웨이브를 버텼다` : `웨이브 ${wave}에서 ${survived}초 버텼다 (최고 웨이브 ${bestWave})`, W / 2, 690);
+  ctx.fillText(`사령관 레벨 ${level}`, W / 2, 730);
   ctx.fillStyle = "rgba(233, 228, 214, 0.6)"; ctx.font = `400 20px ${FONT}`;
-  ctx.fillText("R 키를 눌러 다시 시작", W / 2, 760);
+  ctx.fillText("R 키를 눌러 다시 시작", W / 2, 800);
 }
 
 // =====================================================
