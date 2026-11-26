@@ -122,8 +122,9 @@ const EAT = {
 //  · 전장에는 한 번에 한 마리만 나온다
 //  · 3스택부터: 사령관이 주 목표. 체력이 절반 아래로 떨어지면 가까운 괴수를 통째로 잡아먹어 회복하고 더 강해진다
 const REAPER = {
-  reach: 22,        // 수확이 닿는 거리 (몸끼리 닿은 뒤 이만큼 더)
-  growDmg: 4,       // 먹을 때마다 수확 피해 증가
+  reach: 22,        // 공격이 닿는 거리 (몸끼리 닿은 뒤 이만큼 더)
+  skillCd: 5,       // 포식(스킬) 간격(초). 기본 공격 간격은 MONSTER_TYPES.reaper.atkCd (3초)
+  growDmg: 4,       // 먹을 때마다 기본 공격 피해 증가
   growR: 3,         // 먹을 때마다 몸집(반지름) 증가
   maxR: 42,         // 몸집 상한
   growHp: 15,       // 먹을 때마다 최대 체력 증가 (그만큼 회복도 한다)
@@ -415,7 +416,7 @@ function spawnMonster(type, x, y) {
     hp: t.hp * hpMul, maxHp: t.hp * hpMul,
     shield: (t.shield || 0) * hpMul, maxShield: (t.shield || 0) * hpMul,
     kvx: 0, kvy: 0, flash: 0, slow: 0, deflectT: 0, dead: false,
-    eaten: 0, stacks: 0, stored: 0, harvestDmg: t.dmg || 0, evolving: 0, beamCd: EAT.beamCd, charge: 0, stagger: 0, aimX: 0, aimY: 1, atkTimer: rand(0, t.atkCd || 1),
+    eaten: 0, stacks: 0, stored: 0, harvestDmg: t.dmg || 0, skillTimer: 2, evolving: 0, beamCd: EAT.beamCd, charge: 0, stagger: 0, aimX: 0, aimY: 1, atkTimer: rand(0, t.atkCd || 1),
   });
 }
 
@@ -1040,9 +1041,11 @@ function updatePickups(dt) {
 }
 
 /* ---------- 포식수 ----------
-   ① 3스택 전: 병사 사거리 밖에서 일반 괴수(굶주린 무리, 갑각 짐승)를 사냥한다
-   ② 3스택부터: 사령관을 쫓아가 수확으로 공격한다
-      체력이 절반 아래면 주위 괴수에게 가서 통째로 잡아먹고 회복·강화한다
+   공격은 두 가지로 나뉜다
+   · 기본 공격 (3초마다): 앞에 있는 대상을 벤다. 괴수가 이걸로 쓰러지면 그대로 잡아먹는다
+   · 포식 (스킬, 5초마다): 닿은 괴수를 체력과 상관없이 통째로 잡아먹는다
+   ① 3스택 전: 병사 사거리 밖에서 일반 괴수를 사냥한다
+   ② 3스택부터: 사령관이 주 목표 (기본 공격). 체력이 절반 아래면 주위 괴수를 포식해 회복·강화한다
    성벽으로는 가지 않는다 */
 
 // 병사의 화살이 닿지 않는 높이. 이보다 위(y가 작은 곳)에서만 사냥한다
@@ -1067,20 +1070,22 @@ function updateReaper(m, dt) {
   const slowMul = m.slow > 0 ? 0.55 : 1;
   const speed = m.speed * slowMul;
   m.atkTimer -= dt;
+  m.skillTimer -= dt;
   const angry = m.stacks >= REAPER.angerStacks;
 
   if (angry) {
-    // ② 체력이 절반 아래면 주위 괴수를 잡아먹으러 간다
-    if (m.hp < m.maxHp * REAPER.devourBelow) {
+    // ② 체력이 절반 아래이고 포식이 준비됐으면 주위 괴수에게 가서 포식한다 (회복)
+    //    포식이 쿨타임 중이면 괴수 옆에서 기다리지 않고 사령관 공격을 계속한다
+    if (m.hp < m.maxHp * REAPER.devourBelow && m.skillTimer <= 0) {
       const food = nearestPrey(m, ["grunt", "brute", "spitter", "eater"], WALL_Y, REAPER.devourRange);
       if (food) {
         if (dist(m.x, m.y, food.x, food.y) > m.r + food.r + REAPER.reach) moveToward(m, food.x, food.y, speed * 1.2, dt);
-        else if (m.atkTimer <= 0) reaperDevour(m, food);
+        else reaperDevour(m, food, m.maxHp * REAPER.devourHeal);
         m.y = Math.min(m.y, WALL_Y - 120);
         return;
       }
     }
-    // ② 사령관이 주 목표
+    // ② 사령관이 주 목표: 기본 공격
     if (p.downed <= 0) {
       if (dist(m.x, m.y, p.x, p.y) > m.r + p.r + REAPER.reach) moveToward(m, p.x, p.y, speed, dt);
       else if (m.atkTimer <= 0) {
@@ -1093,12 +1098,12 @@ function updateReaper(m, dt) {
     }
   }
 
-  // ① 사냥: 병사 사거리 밖에 있는 일반 괴수를 노린다 (체력과 상관없이)
+  // ① 사냥: 병사 사거리 밖에 있는 일반 괴수를 노린다
   const safeY = reaperSafeY();
   const prey = nearestPrey(m, ["grunt", "brute", "spitter"], safeY, Infinity);
   if (prey) {
     if (dist(m.x, m.y, prey.x, prey.y) > m.r + prey.r + REAPER.reach) moveToward(m, prey.x, prey.y, speed, dt);
-    else if (m.atkTimer <= 0) reaperHarvest(m, prey);
+    else reaperAttack(m, prey, 0);
   } else {
     // 사냥감이 없으면 협곡 위쪽에서 어슬렁거린다
     const wx = W / 2 + Math.sin(frame * 0.008 + m.maxHp) * 200;
@@ -1108,25 +1113,31 @@ function updateReaper(m, dt) {
   if (!angry) m.y = Math.min(m.y, safeY);   // 3스택 전에는 병사 사거리 안으로 들어가지 않는다
 }
 
-// 포식수의 수확: 일반 괴수는 두 번 베면 잡아먹는다 (첫 번째는 피해만, 두 번째에 잡아먹기)
-function reaperHarvest(m, prey) {
+// 괴수에게 닿았을 때: 포식(스킬)이 준비됐으면 포식, 아니면 기본 공격이 준비됐을 때 기본 공격
+function reaperAttack(m, prey, heal) {
+  if (m.skillTimer <= 0) reaperDevour(m, prey, heal);
+  else if (m.atkTimer <= 0) reaperBasic(m, prey);
+}
+
+// 기본 공격: 대상을 벤다. 이 공격으로 쓰러지면 잡아먹는다
+function reaperBasic(m, prey) {
   m.atkTimer = MONSTER_TYPES.reaper.atkCd;
   const ang = Math.atan2(prey.y - m.y, prey.x - m.x);
   effects.push({ kind: "slash", x: prey.x, y: prey.y - prey.r, a: ang + Math.PI, r: prey.r + 24, half: 1.2, t: 0, dur: 0.25, color: "200, 40, 45" });
-  prey.reaperHits = (prey.reaperHits || 0) + 1;
   prey.flash = 0.09;
-  if (prey.reaperHits >= 2) { reaperEat(m, prey, 0); return; }   // 두 번째 수확에 잡아먹는다
   let dmg = m.harvestDmg;
   if (prey.shield > 0) { const a = Math.min(prey.shield, dmg); prey.shield -= a; dmg -= a; }
   prey.hp -= dmg;
   if (prey.hp <= 0) reaperEat(m, prey, 0);
 }
 
-// 3스택부터 체력이 낮을 때: 가까운 괴수를 통째로 잡아먹는다 (체력과 상관없이)
-function reaperDevour(m, food) {
-  m.atkTimer = MONSTER_TYPES.reaper.atkCd;
-  reaperEat(m, food, m.maxHp * REAPER.devourHeal);
+// 포식(스킬): 닿은 괴수를 체력과 상관없이 통째로 잡아먹는다. 3스택 이후 체력이 낮을 때는 회복도 한다
+function reaperDevour(m, prey, heal) {
+  m.skillTimer = REAPER.skillCd;
+  m.atkTimer = Math.max(m.atkTimer, 0.6);   // 포식 직후 바로 기본 공격이 겹치지 않게
+  reaperEat(m, prey, heal);
   addText(m.x, m.y - m.r * 2 - 34, "포식", "#ff6a5a", 1.0, 22);
+  effects.push({ kind: "ring", x: prey.x, y: prey.y - prey.r, r0: 10, r1: prey.r + 30, t: 0, dur: 0.3, color: "200, 40, 45" });
 }
 
 // 잡아먹기: 스택이 쌓이고, 수확 피해·몸집·체력이 오르고, 먹은 괴수의 정수를 몸속에 쌓아 둔다.
@@ -1343,7 +1354,7 @@ function drawWorld(step) {
       ctx.fillStyle = e.color; ctx.fillRect(e.x - e.size / 2, e.y - e.size / 2, e.size, e.size);
       ctx.globalAlpha = 1;
     } else if (e.kind === "ring") {   // 포효 파동
-      ctx.strokeStyle = `rgba(140, 190, 230, ${1 - k})`; ctx.lineWidth = 6;
+      ctx.strokeStyle = `rgba(${e.color || "140, 190, 230"}, ${1 - k})`; ctx.lineWidth = 6;   // 기본은 포효의 푸른색
       ctx.beginPath(); ctx.arc(e.x, e.y, e.r0 + (e.r1 - e.r0) * k, 0, Math.PI * 2); ctx.stroke();
     } else if (e.kind === "beam") {
       ctx.save();
