@@ -2,6 +2,8 @@
 body {
   margin: 0;
   height: 100vh;
+  height: 100dvh;          /* 휴대폰 주소창을 뺀 실제 화면 높이 (지원하는 브라우저만) */
+  overflow: hidden;
   background: #1a1612;
   display: flex;
   justify-content: center;
@@ -13,6 +15,11 @@ body {
 canvas {
   border: 1px solid #ffffff;
   height: 95vh;
+  height: 95dvh;
   width: auto;
   max-width: 95vw;
+  touch-action: none;      /* 휴대폰: 게임 화면을 끌어도 페이지가 스크롤·확대되지 않게 */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
