@@ -254,6 +254,102 @@ let bestWave = loadNumber("primaBestWave");     // 가장 멀리 간 웨이브
 let newRecord = false;                          // 이번 판에 최고 점수를 새로 세웠는가
 
 // =====================================================
+// 온라인 랭킹 (11장) — Supabase REST API를 fetch로 직접 부른다 (라이브러리 없음)
+// 아래 두 칸이 비어 있으면 랭킹은 꺼진 채로 게임만 돌아간다
+// =====================================================
+const SUPABASE_URL = "";   // 프로젝트 URL. 예: "https://abcdefgh.supabase.co"
+const SUPABASE_KEY = "";   // 공개용 키 — 비밀 키를 넣지 말 것 (sb_publishable_... 또는 anon. secret / service_role 금지)
+const RANK_LIMIT = 10;     // 화면에 보여 줄 상위 기록 수
+const NAME_MAX = 8;        // 닉네임 최대 글자 수 (서버 정책에도 같은 제한이 걸려 있다)
+const SCORE_MAX = 1000000; // 이보다 큰 점수는 보내지 않는다 (서버 정책에도 같은 제한)
+
+const rankingOn = SUPABASE_URL !== "" && SUPABASE_KEY !== "";
+let rankList = [];          // 불러온 상위 기록: [{ name, score }, ...]
+let rankStatus = "";        // 화면에 띄울 랭킹 상태 문구
+let submitStatus = "";      // 화면에 띄울 등록 상태 문구
+let rankSubmitted = false;  // 이번 판 기록을 이미 등록했는가 (한 판에 한 번만)
+
+// 5초 안에 답이 없으면 포기하는 fetch (서버가 잠들어 있어도 화면이 멈춰 있지 않게)
+async function fetchWithTimeout(url, options) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try { return await fetch(url, { ...options, signal: ctrl.signal }); }
+  finally { clearTimeout(timer); }
+}
+
+// 상위 기록 불러오기 (읽기 = GET)
+async function loadRanking() {
+  if (!rankingOn) return;
+  rankStatus = "랭킹 불러오는 중...";
+  try {
+    const url = `${SUPABASE_URL}/rest/v1/scores?select=name,score&order=score.desc&limit=${RANK_LIMIT}`;
+    const res = await fetchWithTimeout(url, { headers: { apikey: SUPABASE_KEY } });
+    if (!res.ok) throw new Error("응답 " + res.status);
+    const data = await res.json();          // JSON 글자를 객체 배열로
+    rankList = data.map(r => ({ name: String(r.name), score: Number(r.score) }));
+    rankStatus = rankList.length ? "" : "아직 등록된 기록이 없습니다";
+  } catch (e) {
+    console.log("랭킹을 불러오지 못했습니다", e);   // 실패해도 게임은 계속된다
+    rankStatus = "랭킹을 불러올 수 없습니다";
+  }
+}
+
+// 닉네임 다듬기: 앞뒤 공백 제거, 최대 8글자, 비어 있으면 "익명"
+function cleanName(raw) {
+  const chars = Array.from(String(raw || "").trim().replace(/\s+/g, " "));   // 한글도 한 글자씩 센다
+  const name = chars.slice(0, NAME_MAX).join("");
+  return name || "익명";
+}
+
+// 이번 판 기록 등록 (쓰기 = POST). 등록 시각(created_at)은 서버가 정하므로 보내지 않는다
+async function submitScore() {
+  if (!rankingOn || rankSubmitted) return;
+  if (!Number.isInteger(kills) || kills < 0 || kills > SCORE_MAX) { submitStatus = "점수가 비정상이라 등록하지 않았습니다"; return; }
+  const name = cleanName(window.prompt(`닉네임을 입력하세요 (1~${NAME_MAX}자, 실명·학번은 쓰지 마세요)`, ""));
+  rankSubmitted = true;
+  submitStatus = "등록 중...";
+  try {
+    const res = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/scores`, {
+      method: "POST",
+      headers: { apikey: SUPABASE_KEY, "Content-Type": "application/json", Prefer: "return=minimal" },
+      body: JSON.stringify({ name: name, score: kills }),
+    });
+    if (!res.ok) throw new Error("응답 " + res.status);
+    submitStatus = "등록 완료";
+    loadRanking();                           // 내 기록이 들어간 랭킹을 다시 불러온다
+  } catch (e) {
+    console.log("기록을 등록하지 못했습니다", e);
+    submitStatus = "등록 실패 — 오프라인일 수 있어요";
+    rankSubmitted = false;                   // 다시 시도할 수 있게
+  }
+}
+
+// =====================================================
+// 게임 오버·승리 문구 (12장 방식 A) — 개발 중에 AI로 미리 만들어 messages.json에 저장해 둔 것
+// 게임을 켤 때 한 번만 불러온다 (게임 루프 안에서 부르지 않는다). 못 불러오면 기본 문구를 쓴다
+// =====================================================
+const FALLBACK_MESSAGES = { low: ["다시 칼을 쥐어라, 사령관"], mid: ["요새는 아직 무너지지 않았다"], high: ["왕의 그림자 바로 앞까지 갔다"], victory: ["발리스 마그나에 아침이 왔다"] };
+let endMessages = FALLBACK_MESSAGES;
+let endMessage = "";             // 이번 판 끝에 보여 줄 문구
+async function loadMessages() {
+  try {
+    const res = await fetch("messages.json");           // 같은 폴더의 파일을 가져온다
+    if (!res.ok) throw new Error("응답 " + res.status);
+    const data = await res.json();                      // 글자(JSON)를 객체로 바꾼다
+    if (data.low && data.mid && data.high && data.victory) endMessages = data;
+  } catch (e) {
+    console.log("messages.json을 불러오지 못해 기본 문구를 씁니다", e);   // 실패해도 게임은 계속
+  }
+}
+loadMessages();
+
+// 도달한 웨이브에 맞는 묶음에서 하나를 무작위로 고른다
+function pickEndMessage(victory) {
+  const list = victory ? endMessages.victory : wave <= 4 ? endMessages.low : wave <= 10 ? endMessages.mid : endMessages.high;
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+// =====================================================
 // 효과음 (8장) — 소리 파일 대신 브라우저의 Web Audio로 코드에서 직접 만든다 (외부 에셋 없음)
 // 브라우저는 사용자가 키나 클릭을 하기 전에는 소리를 막는다 → 시작 화면에서 처음 누를 때 소리 장치를 켠다
 // =====================================================
@@ -531,21 +627,75 @@ canvas.addEventListener("mousemove", function (e) {
   const pos = toCanvasPos(e);
   mouseX = pos.x; mouseY = pos.y;
 });
+// 화면의 버튼(휴식 패널, 병사 자리, 특전, 터치 버튼)을 눌렀는지 확인하고, 눌렀으면 실행한다
+function pressButtonsAt(pos) {
+  for (let i = buttons.length - 1; i >= 0; i--) {
+    const b = buttons[i];
+    if (pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h) {
+      if (b.enabled !== false) b.onClick();
+      return true;
+    }
+  }
+  return false;
+}
+
 canvas.addEventListener("mousedown", function (e) {
   const pos = toCanvasPos(e);
   mouseX = pos.x; mouseY = pos.y;
   initAudio();
   if (gameState === "start") { startGame(); return; }   // 시작 화면에서는 클릭으로도 시작
-  // 버튼 위를 눌렀으면 버튼만 누르고 베지 않는다
-  for (let i = buttons.length - 1; i >= 0; i--) {
-    const b = buttons[i];
-    if (pos.x >= b.x && pos.x <= b.x + b.w && pos.y >= b.y && pos.y <= b.y + b.h) {
-      if (b.enabled !== false) b.onClick();
-      return;
-    }
-  }
+  if (pressButtonsAt(pos)) return;                       // 버튼 위를 눌렀으면 버튼만 누르고 베지 않는다
   mouseDown = true;
 });
+
+// =====================================================
+// 모바일 터치 조작 (9장)
+// · 이동: 전장 아무 곳이나 손가락을 대고 끌면 그 자리에 가상 스틱이 생긴다
+// · 공격: 자동. 베기 범위 안에 괴수가 있으면 가장 가까운 괴수를 향해 벤다
+// · 대시·스킬: 오른쪽 아래 원을 누른다. 일시정지·소리는 오른쪽 위
+// · 휴식 패널, 병사 자리, 특전은 그대로 눌러서 고른다
+// =====================================================
+let touchMode = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);   // 손가락으로 조작하는 기기인가
+const STICK_R = 80;                              // 가상 스틱이 움직이는 반지름
+const stick = { id: null, ox: 0, oy: 0, x: 0, y: 0 };   // 지금 스틱을 잡은 손가락, 중심, 기울기(-1~1)
+
+function canMove() { return gameState === "playing" || gameState === "break" || gameState === "prep"; }
+
+canvas.addEventListener("touchstart", function (e) {
+  e.preventDefault();               // 화면 스크롤·확대와, 뒤따라오는 가짜 마우스 클릭을 막는다
+  touchMode = true;
+  initAudio();
+  for (const t of e.changedTouches) {
+    const pos = toCanvasPos(t);
+    if (gameState === "start") { startGame(); continue; }
+    if (gameState === "gameover" || gameState === "victory") {   // 랭킹 등록 버튼이 아니면 화면을 눌러 다시 시작
+      if (!pressButtonsAt(pos)) resetGame();
+      continue;
+    }
+    if (pressButtonsAt(pos)) continue;
+    if (stick.id === null && canMove() && pos.y < WALL_Y) {   // 버튼이 아닌 전장을 누르면 스틱
+      stick.id = t.identifier; stick.ox = pos.x; stick.oy = pos.y; stick.x = 0; stick.y = 0;
+    }
+  }
+}, { passive: false });
+
+canvas.addEventListener("touchmove", function (e) {
+  e.preventDefault();
+  for (const t of e.changedTouches) {
+    if (t.identifier !== stick.id) continue;
+    const pos = toCanvasPos(t);
+    let dx = pos.x - stick.ox, dy = pos.y - stick.oy;
+    const d = Math.hypot(dx, dy);
+    if (d > STICK_R) { dx = dx / d * STICK_R; dy = dy / d * STICK_R; }
+    stick.x = dx / STICK_R; stick.y = dy / STICK_R;
+  }
+}, { passive: false });
+
+function releaseTouch(e) {
+  for (const t of e.changedTouches) if (t.identifier === stick.id) { stick.id = null; stick.x = 0; stick.y = 0; }
+}
+canvas.addEventListener("touchend", releaseTouch);
+canvas.addEventListener("touchcancel", releaseTouch);
 window.addEventListener("mouseup", function () { mouseDown = false; });
 window.addEventListener("blur", function () {
   for (const k in keys) keys[k] = false;
@@ -594,6 +744,7 @@ function gameLoop(now) {
   if (gameState === "break" || gameState === "prep") drawBreakPanel();
   if (gameState === "levelup") drawLevelUp();
   if (gameState === "paused") drawPause();
+  if (touchMode && gameState !== "start") drawTouchUI();
   if (gameState === "gameover") drawEnd(false);
   if (showDebug) drawDebug();
   if (gameState === "victory") drawEnd(true);
@@ -967,8 +1118,26 @@ function updatePlayer(dt) {
   const mx = (keys["d"] || keys["D"] || keys["ArrowRight"] ? 1 : 0) - (keys["a"] || keys["A"] || keys["ArrowLeft"] ? 1 : 0);
   const my = (keys["s"] || keys["S"] || keys["ArrowDown"] ? 1 : 0) - (keys["w"] || keys["W"] || keys["ArrowUp"] ? 1 : 0);
   const len = Math.hypot(mx, my) || 1;
-  const moveX = mx / len, moveY = my / len;
+  let moveX = mx / len, moveY = my / len;
+  if (stick.id !== null) { moveX = stick.x; moveY = stick.y; }   // 터치 스틱: 기울인 만큼 (0~1)
 
+  // 조준: PC는 마우스 쪽, 터치는 가까운 괴수 쪽(없으면 움직이는 쪽)으로 자동
+  let autoAttack = false;
+  if (touchMode) {
+    let target = null, best = Infinity;
+    const reach = atkStats(p).range + 40;
+    for (const m of monsters) {
+      if (m.dead || m.y < 0) continue;
+      const d = dist(p.x, p.y, m.x, m.y) - m.r;
+      if (d < best) { best = d; target = m; }
+    }
+    if (target && best < reach + 120) {          // 조금 먼 괴수도 조준해 두면 스킬(수확)이 그쪽을 노린다
+      mouseX = target.x; mouseY = target.y - target.r * 0.6;
+      autoAttack = best < reach;
+    } else if (moveX || moveY) {
+      mouseX = p.x + moveX * 150; mouseY = p.y - 22 + moveY * 150;
+    }
+  }
   p.aim = Math.atan2(mouseY - (p.y - 22), mouseX - p.x);
 
   // 대시
@@ -994,7 +1163,7 @@ function updatePlayer(dt) {
   clampPlayer();
 
   // 베기와 스킬
-  if (mouseDown && p.atkTimer <= 0) { slash(); p.atkTimer = atkStats(p).cd; }
+  if ((mouseDown || autoAttack) && p.atkTimer <= 0) { slash(); p.atkTimer = atkStats(p).cd; }
   if (skillRequested[0]) useSkill(0);
   if (skillRequested[1]) useSkill(1);
   skillRequested = [false, false];
@@ -2059,6 +2228,34 @@ function drawCommander() {
   drawCircle(p.x, p.y, p.r);
 }
 
+// 터치 조작 화면: 가상 스틱, 대시·스킬 원을 누를 수 있게 등록, 일시정지·소리 버튼
+function drawTouchUI() {
+  if (stick.id !== null) {
+    ctx.fillStyle = "rgba(233, 228, 214, 0.08)"; ctx.strokeStyle = "rgba(233, 228, 214, 0.35)"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(stick.ox, stick.oy, STICK_R, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "rgba(233, 228, 214, 0.45)";
+    ctx.beginPath(); ctx.arc(stick.ox + stick.x * STICK_R, stick.oy + stick.y * STICK_R, 34, 0, Math.PI * 2); ctx.fill();
+  }
+  const panelY = WALL_Y + 80;
+  const tap = (cx, cy, r, fn) => buttons.push({ x: cx - r, y: cy - r, w: r * 2, h: r * 2, onClick: fn });
+  if (canMove()) {
+    tap(W - 230, panelY + 52, 40, () => { dashRequested = true; });
+    tap(W - 150, panelY + 52, 40, () => { skillRequested[0] = true; });
+    tap(W - 70, panelY + 52, 40, () => { skillRequested[1] = true; });
+  }
+  if (canMove() || gameState === "paused") {
+    // 일시정지 버튼 (오른쪽 위, 레벨 표시 아래)
+    const bx = W - 64, by = 84;
+    ctx.fillStyle = "rgba(0, 0, 0, 0.4)"; ctx.fillRect(bx, by, 44, 44);
+    ctx.fillStyle = COLOR.ink;
+    if (gameState === "paused") { ctx.beginPath(); ctx.moveTo(bx + 15, by + 11); ctx.lineTo(bx + 33, by + 22); ctx.lineTo(bx + 15, by + 33); ctx.fill(); }
+    else { ctx.fillRect(bx + 13, by + 11, 6, 22); ctx.fillRect(bx + 25, by + 11, 6, 22); }
+    buttons.push({ x: bx - 6, y: by - 6, w: 56, h: 56, onClick: togglePause });
+    // 소리 켜기/끄기: 오른쪽 위 "소리" 글자를 누른다
+    buttons.push({ x: W - 150, y: 48, w: 140, h: 30, onClick: () => { muted = !muted; } });
+  }
+}
+
 // 재사용 대기 원 (대시, 스킬)
 function drawCooldown(x, y, key, label, ratio, empty) {
   ratio = clamp(ratio, 0, 1);
@@ -2094,7 +2291,7 @@ function drawHUD() {
   ctx.textAlign = "right"; ctx.fillStyle = COLOR.ink; ctx.font = `700 22px ${FONT}`;
   ctx.fillText(`Lv ${level}`, W - 30, 42);
   ctx.fillStyle = "rgba(233, 228, 214, 0.55)"; ctx.font = `400 15px ${FONT}`;
-  ctx.fillText(muted ? "음소거 (M)" : "소리 켜짐 (M)", W - 30, 64);
+  ctx.fillText(muted ? (touchMode ? "음소거" : "음소거 (M)") : (touchMode ? "소리 켜짐" : "소리 켜짐 (M)"), W - 30, 64);
 
   // 아래쪽 패널
   const panelY = WALL_Y + 80;
@@ -2109,7 +2306,7 @@ function drawHUD() {
   ctx.font = `700 24px ${FONT}`; ctx.fillText(essenceCount, 66, panelY + 87);
 
   const p = player;
-  drawCooldown(W - 230, panelY + 52, "Space", "대시", p.dashTimer / p.dashCd, false);
+  drawCooldown(W - 230, panelY + 52, touchMode ? "대시" : "Space", touchMode ? "" : "대시", p.dashTimer / p.dashCd, false);
   ["Q", "E"].forEach((key, i) => {
     const sk = p.skills[i];
     if (!sk) { drawCooldown(W - 150 + i * 80, panelY + 52, key, "비어 있음", 0, true); return; }
@@ -2208,7 +2405,7 @@ function drawPause() {
   ctx.textAlign = "center"; ctx.fillStyle = COLOR.ink; ctx.font = `700 48px ${FONT}`;
   ctx.fillText("일시정지", W / 2, 600);
   ctx.fillStyle = "rgba(233, 228, 214, 0.65)"; ctx.font = `400 20px ${FONT}`;
-  ctx.fillText("P 또는 Esc로 계속", W / 2, 645);
+  ctx.fillText(touchMode ? "오른쪽 위 버튼을 눌러 계속" : "P 또는 Esc로 계속", W / 2, 645);
 }
 
 // 시작 화면: 제목, 세계관, 목표, 조작법, 시작 안내
@@ -2238,14 +2435,20 @@ function drawStart() {
   ctx.fillText("목표: 15웨이브의 괴수왕을 쓰러뜨려라", W / 2, 670);
 
   ctx.fillStyle = "rgba(233, 228, 214, 0.75)"; ctx.font = `400 18px ${FONT}`;
-  ctx.fillText("이동 WASD   조준 마우스   베기 클릭(누르고 있기)", W / 2, 740);
-  ctx.fillText("대시 Space   스킬 Q·E (레벨업으로 습득)", W / 2, 770);
-  ctx.fillText("휴식 시간에 성벽 위 빈자리를 눌러 병사 배치   일시정지 P", W / 2, 800);
+  if (touchMode) {
+    ctx.fillText("이동: 전장을 손가락으로 끌기   공격: 자동", W / 2, 740);
+    ctx.fillText("대시·스킬: 오른쪽 아래 원을 누르기", W / 2, 770);
+    ctx.fillText("휴식 시간에 성벽 위 빈자리를 눌러 병사 배치", W / 2, 800);
+  } else {
+    ctx.fillText("이동 WASD   조준 마우스   베기 클릭(누르고 있기)", W / 2, 740);
+    ctx.fillText("대시 Space   스킬 Q·E (레벨업으로 습득)", W / 2, 770);
+    ctx.fillText("휴식 시간에 성벽 위 빈자리를 눌러 병사 배치   일시정지 P", W / 2, 800);
+  }
 
   // "아무 키나 눌러 시작"은 천천히 깜빡인다
   ctx.globalAlpha = 0.45 + 0.55 * Math.abs(Math.sin(frame * 0.04));
   ctx.fillStyle = COLOR.ink; ctx.font = `700 24px ${FONT}`;
-  ctx.fillText("아무 키나 눌러 시작", W / 2, 900);
+  ctx.fillText(touchMode ? "화면을 눌러 시작" : "아무 키나 눌러 시작", W / 2, 900);
   ctx.globalAlpha = 1;
   ctx.fillStyle = "rgba(233, 228, 214, 0.6)"; ctx.font = `400 18px ${FONT}`;
   if (highScore > 0) ctx.fillText(`최고 점수: 처치 ${highScore}   최고 웨이브 ${bestWave}`, W / 2, 950);
@@ -2272,6 +2475,10 @@ function drawDebug() {
 // 판이 끝났을 때: 상태를 바꾸고, 최고 기록을 갱신해 저장한다
 function endRun(victory) {
   gameState = victory ? "victory" : "gameover";
+  endMessage = pickEndMessage(victory);        // 한 판이 끝날 때마다 새로 고른다
+  banner = null;                               // 끝 화면 뒤로 웨이브 배너가 비치지 않게
+  rankSubmitted = false; submitStatus = "";
+  loadRanking();                               // 판이 끝날 때마다 랭킹을 다시 불러온다 (매 프레임이 아니라 한 번)
   newRecord = kills > highScore;
   if (newRecord) {
     highScore = kills;
@@ -2286,19 +2493,40 @@ function endRun(victory) {
 
 // 게임 오버와 승리
 function drawEnd(victory) {
-  ctx.fillStyle = "rgba(4, 6, 10, 0.75)"; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "rgba(4, 6, 10, 0.78)"; ctx.fillRect(0, 0, W, H);
   ctx.textAlign = "center";
   ctx.fillStyle = victory ? COLOR.gold : COLOR.blood; ctx.font = `700 52px ${FONT}`;
-  ctx.fillText(victory ? "협곡을 지켜 냈다" : "성벽이 무너졌다", W / 2, 540);
+  ctx.fillText(victory ? "협곡을 지켜 냈다" : "성벽이 무너졌다", W / 2, 300);
+  ctx.fillStyle = "rgba(233, 228, 214, 0.75)"; ctx.font = `400 22px ${FONT}`;
+  ctx.fillText(endMessage, W / 2, 345);                       // messages.json에서 고른 문구
   ctx.fillStyle = COLOR.ink; ctx.font = `400 26px ${FONT}`;
-  ctx.fillText(`최종 점수: 처치 ${kills}`, W / 2, 610);
+  ctx.fillText(`최종 점수: 처치 ${kills}`, W / 2, 410);
   ctx.fillStyle = newRecord ? COLOR.gold : COLOR.ink;
-  ctx.fillText(newRecord ? `신기록! 최고 점수 ${highScore}` : `최고 점수: 처치 ${highScore}`, W / 2, 650);
-  ctx.fillStyle = COLOR.ink;
-  ctx.fillText(victory ? `${survived}초 동안 15웨이브를 버텼다` : `웨이브 ${wave}에서 ${survived}초 버텼다 (최고 웨이브 ${bestWave})`, W / 2, 690);
-  ctx.fillText(`사령관 레벨 ${level}`, W / 2, 730);
+  ctx.fillText(newRecord ? `신기록! 최고 점수 ${highScore}` : `최고 점수: 처치 ${highScore}`, W / 2, 450);
+  ctx.fillStyle = COLOR.ink; ctx.font = `400 22px ${FONT}`;
+  ctx.fillText(victory ? `${survived}초 동안 15웨이브를 버텼다` : `웨이브 ${wave}에서 ${survived}초 버텼다 (최고 웨이브 ${bestWave})`, W / 2, 490);
+  ctx.fillText(`사령관 레벨 ${level}`, W / 2, 525);
+
+  // 온라인 랭킹 (이름은 남이 적은 글자라 fillText로만 그린다)
+  if (rankingOn) {
+    ctx.fillStyle = COLOR.gold; ctx.font = `700 26px ${FONT}`;
+    ctx.fillText("전체 랭킹", W / 2, 610);
+    ctx.font = `400 21px ${FONT}`;
+    if (rankStatus) { ctx.fillStyle = "rgba(233, 228, 214, 0.6)"; ctx.fillText(rankStatus, W / 2, 655); }
+    rankList.forEach((r, i) => {
+      const y = 650 + i * 32;
+      ctx.fillStyle = i === 0 ? COLOR.gold : COLOR.ink;
+      ctx.textAlign = "right"; ctx.fillText(`${i + 1}.`, 230, y);
+      ctx.textAlign = "left"; ctx.fillText(r.name, 250, y);
+      ctx.textAlign = "right"; ctx.fillText(String(r.score), 500, y);
+    });
+    ctx.textAlign = "center";
+    if (!rankSubmitted) button(W / 2 - 120, 990, 240, 52, "내 기록 등록", null, () => { submitScore(); }, true, true);
+    if (submitStatus) { ctx.fillStyle = "rgba(233, 228, 214, 0.75)"; ctx.font = `400 20px ${FONT}`; ctx.fillText(submitStatus, W / 2, 1075); }
+  }
+  ctx.textAlign = "center";
   ctx.fillStyle = "rgba(233, 228, 214, 0.6)"; ctx.font = `400 20px ${FONT}`;
-  ctx.fillText("R 키를 눌러 다시 시작", W / 2, 800);
+  ctx.fillText(touchMode ? "화면을 눌러 다시 시작" : "R 키를 눌러 다시 시작", W / 2, rankingOn ? 1120 : 600);
 }
 
 // =====================================================
