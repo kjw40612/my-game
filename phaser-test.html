@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Phaser 맛보기 (12장)</title>
+  <!-- Phaser를 CDN으로 불러온다. 이 파일은 비교용이고, 내 게임(index.html)에는 쓰지 않는다 -->
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+  <style>
+    body { margin: 0; background: #1a1612; display: flex; justify-content: center; align-items: center; height: 100vh; }
+  </style>
+</head>
+<body>
+<script>
+// 방향키로 사각형을 움직인다. 중력이 있어서 바닥에 떨어지고, 위 방향키로 뛴다
+// 내 게임과 비교하려고 만든 가장 작은 예제
+
+let box;      // 움직일 사각형 (내 게임의 player에 해당)
+let ground;   // 바닥
+let cursors;  // 방향키 상태 (내 게임의 keys 객체에 해당)
+
+// ① preload — 에셋을 미리 불러오는 곳 (내 게임의 "이미지를 모두 불러온 뒤에 루프 시작"에 해당)
+//    이 예제는 그림 파일 없이 도형만 써서 비어 있다
+function preload() {}
+
+// ② create — 처음 한 번 실행되는 곳 (내 게임의 resetGame에 해당)
+function create() {
+  // 바닥: 움직이지 않는 물리 몸체 (staticGroup)
+  ground = this.add.rectangle(360, 620, 720, 40, 0x5a5048);
+  this.physics.add.existing(ground, true);
+
+  // 사각형: 물리 몸체를 붙이면 중력·속도·충돌을 Phaser가 계산한다
+  box = this.add.rectangle(360, 200, 48, 48, 0xd4a03a);
+  this.physics.add.existing(box);
+  box.body.setCollideWorldBounds(true);   // 화면 밖으로 나가지 않게 (내 게임의 clampPlayer에 해당)
+  box.body.setBounce(0.2);                // 바닥에 닿으면 살짝 튄다
+
+  // 충돌: 이 한 줄이 "겹치는지 검사하고, 밀어내는 것"까지 다 한다 (내 게임의 separate에 해당)
+  this.physics.add.collider(box, ground);
+
+  // 키보드 입력 객체 (내 게임의 keydown/keyup으로 keys를 채우는 부분에 해당)
+  cursors = this.input.keyboard.createCursorKeys();
+
+  this.add.text(20, 20, "← → 이동, ↑ 점프", { fontSize: "20px", color: "#e9e4d6" });
+}
+
+// ③ update — 매 프레임 실행되는 곳 (내 게임의 gameLoop 안 "계산" 부분에 해당)
+//    지우기(clearRect)와 그리기는 Phaser가 알아서 해서, 여기에는 계산만 쓴다
+function update() {
+  if (cursors.left.isDown) box.body.setVelocityX(-250);        // 속도는 1초당 픽셀
+  else if (cursors.right.isDown) box.body.setVelocityX(250);
+  else box.body.setVelocityX(0);
+
+  if (cursors.up.isDown && box.body.blocked.down) box.body.setVelocityY(-450);   // 바닥에 있을 때만 점프
+}
+
+// 게임 설정: 화면 크기, 물리 엔진(중력), 그리고 위의 세 함수를 연결한다
+new Phaser.Game({
+  type: Phaser.AUTO,
+  width: 720,
+  height: 640,
+  backgroundColor: "#22303c",
+  physics: { default: "arcade", arcade: { gravity: { y: 900 } } },
+  scene: { preload, create, update },
+});
+</script>
+</body>
+</html>

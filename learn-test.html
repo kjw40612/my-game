@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>가상 스틱 최소 예제 (12장)</title>
+  <style>
+    body { margin: 0; background: #1a1612; display: flex; justify-content: center; align-items: center; height: 100vh; }
+    canvas { border: 1px solid #fff; max-width: 95vw; max-height: 95vh; touch-action: none; }
+  </style>
+</head>
+<body>
+<canvas id="c" width="480" height="640"></canvas>
+<script>
+// 배운 것: 모바일 가상 조이스틱 (Pointer Events)
+// 참고한 문서: MDN "Pointer events" (https://developer.mozilla.org/en-US/docs/Web/API/Pointer_events)
+// 내가 아는 것과 비교: mousedown/mousemove/mouseup과 같은 흐름인데, 손가락·마우스·펜을 하나로 다룬다
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+const R = 60;                                  // ← 숫자를 바꿔 볼 곳: 스틱이 움직이는 반지름
+const SPEED = 200;                             // ← 점이 1초에 움직이는 픽셀
+const stick = { on: false, ox: 0, oy: 0, x: 0, y: 0 };
+const dot = { x: 240, y: 320 };
+
+function pos(e) {                              // 화면 좌표 → 캔버스 좌표 (5장과 같은 계산)
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height };
+}
+canvas.addEventListener("pointerdown", e => { const p = pos(e); stick.on = true; stick.ox = p.x; stick.oy = p.y; stick.x = 0; stick.y = 0; });
+canvas.addEventListener("pointermove", e => {
+  if (!stick.on) return;
+  const p = pos(e); let dx = p.x - stick.ox, dy = p.y - stick.oy;
+  const d = Math.hypot(dx, dy); if (d > R) { dx = dx / d * R; dy = dy / d * R; }   // 원 밖으로 못 나가게
+  stick.x = dx / R; stick.y = dy / R;          // -1 ~ 1 사이의 기울기
+});
+canvas.addEventListener("pointerup", () => { stick.on = false; stick.x = 0; stick.y = 0; });
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 1 / 30); last = now;
+  dot.x += stick.x * SPEED * dt; dot.y += stick.y * SPEED * dt;        // 기울인 만큼 움직인다
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#d4a03a"; ctx.beginPath(); ctx.arc(dot.x, dot.y, 16, 0, Math.PI * 2); ctx.fill();
+  if (stick.on) {
+    ctx.strokeStyle = "rgba(255,255,255,0.4)"; ctx.beginPath(); ctx.arc(stick.ox, stick.oy, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = "rgba(255,255,255,0.5)"; ctx.beginPath(); ctx.arc(stick.ox + stick.x * R, stick.oy + stick.y * R, 22, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = "#e9e4d6"; ctx.font = "16px sans-serif"; ctx.fillText("화면을 누르고 끌어 보세요", 12, 24);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
