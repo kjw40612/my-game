@@ -2239,9 +2239,10 @@ function drawTouchUI() {
   const panelY = WALL_Y + 80;
   const tap = (cx, cy, r, fn) => buttons.push({ x: cx - r, y: cy - r, w: r * 2, h: r * 2, onClick: fn });
   if (canMove()) {
-    tap(W - 230, panelY + 52, 40, () => { dashRequested = true; });
-    tap(W - 150, panelY + 52, 40, () => { skillRequested[0] = true; });
-    tap(W - 70, panelY + 52, 40, () => { skillRequested[1] = true; });
+    const ab = actionButtons();   // 그려진 원보다 조금 넓게 눌리도록
+    tap(ab[0].x, ab[0].y, ab[0].r + 8, () => { dashRequested = true; });
+    tap(ab[1].x, ab[1].y, ab[1].r + 8, () => { skillRequested[0] = true; });
+    tap(ab[2].x, ab[2].y, ab[2].r + 8, () => { skillRequested[1] = true; });
   }
   if (canMove() || gameState === "paused") {
     // 일시정지 버튼 (오른쪽 위, 레벨 표시 아래)
@@ -2257,9 +2258,16 @@ function drawTouchUI() {
 }
 
 // 재사용 대기 원 (대시, 스킬)
-function drawCooldown(x, y, key, label, ratio, empty) {
+// 대시·Q·E 원의 위치와 크기. 휴대폰에서는 손가락으로 누르기 쉽게 크게 그린다
+function actionButtons() {
+  const y = WALL_Y + 80 + 52;
+  if (touchMode) return [{ x: W - 270, y: y + 4, r: 44 }, { x: W - 165, y: y + 4, r: 44 }, { x: W - 60, y: y + 4, r: 44 }];
+  return [{ x: W - 230, y: y, r: 24 }, { x: W - 150, y: y, r: 24 }, { x: W - 70, y: y, r: 24 }];
+}
+
+function drawCooldown(x, y, key, label, ratio, empty, R = 24) {
   ratio = clamp(ratio, 0, 1);
-  const R = 24;
+  const big = R > 30;
   ctx.fillStyle = "rgba(0, 0, 0, 0.4)"; ctx.beginPath(); ctx.arc(x, y, R, 0, Math.PI * 2); ctx.fill();
   if (empty) {
     ctx.strokeStyle = "rgba(233, 228, 214, 0.3)"; ctx.lineWidth = 2; ctx.setLineDash([4, 4]);
@@ -2270,8 +2278,8 @@ function drawCooldown(x, y, key, label, ratio, empty) {
   }
   ctx.textAlign = "center";
   ctx.fillStyle = empty || ratio > 0 ? "rgba(233, 228, 214, 0.5)" : COLOR.ink;
-  ctx.font = `600 ${key.length > 1 ? 12 : 16}px ${FONT}`; ctx.fillText(key, x, y + 5);
-  ctx.fillStyle = "rgba(233, 228, 214, 0.6)"; ctx.font = `400 12px ${FONT}`; ctx.fillText(label, x, y + R + 15);
+  ctx.font = `600 ${key.length > 1 ? (big ? 18 : 12) : (big ? 26 : 16)}px ${FONT}`; ctx.fillText(key, x, y + (big ? 8 : 5));
+  ctx.fillStyle = "rgba(233, 228, 214, 0.6)"; ctx.font = `400 ${big ? 13 : 12}px ${FONT}`; ctx.fillText(label, x, y + R + (big ? 16 : 15));
 }
 
 function drawHUD() {
@@ -2306,12 +2314,14 @@ function drawHUD() {
   ctx.font = `700 24px ${FONT}`; ctx.fillText(essenceCount, 66, panelY + 87);
 
   const p = player;
-  drawCooldown(W - 230, panelY + 52, touchMode ? "대시" : "Space", touchMode ? "" : "대시", p.dashTimer / p.dashCd, false);
+  const ab = actionButtons();
+  drawCooldown(ab[0].x, ab[0].y, touchMode ? "대시" : "Space", touchMode ? "" : "대시", p.dashTimer / p.dashCd, false, ab[0].r);
   ["Q", "E"].forEach((key, i) => {
     const sk = p.skills[i];
-    if (!sk) { drawCooldown(W - 150 + i * 80, panelY + 52, key, "비어 있음", 0, true); return; }
+    const b = ab[i + 1];
+    if (!sk) { drawCooldown(b.x, b.y, key, "비어 있음", 0, true, b.r); return; }
     const label = sk.id === "harvest" ? `수확 +${p.harvestBonus}` : SKILLS[sk.id].name;
-    drawCooldown(W - 150 + i * 80, panelY + 52, key, label, sk.timer / skillCd(p, sk.id), false);
+    drawCooldown(b.x, b.y, key, label, sk.timer / skillCd(p, sk.id), false, b.r);
   });
 
   // 보스 체력 막대 (화면 위쪽)
