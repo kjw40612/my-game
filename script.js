@@ -82,7 +82,7 @@ const REAPER_FROM_WAVE = 3; // 포식수는 이 웨이브부터 나온다
 const SPITTER_FROM_WAVE = 3; // 산성 토사체는 이 웨이브부터 나온다
 
 // 웨이브 제목. 그 웨이브에 처음 나오는 괴수를 암시한다
-// (2 갑각 짐승, 3 산성 토사체·포식수, 6 정수 포식자, 15 괴수왕)
+// (2 갑각 짐승, 3 산성 토사체·포식수, 5 협곡 돌진수, 6 정수 포식자, 10 포식 짐승, 15 괴수왕)
 const WAVE_TITLES = [
   "굶주린 무리가 협곡을 내려온다", "갑각이 협곡 벽을 긁는다", "바람에 산성 냄새가 실려 온다",
   "붉은 그림자가 무리를 사냥한다", "협곡이 울린다", "정수 냄새를 맡은 것들이 몰려온다",
@@ -102,6 +102,9 @@ const MONSTER_TYPES = {
   eater:   { r: 15, hp: 40,  mass: 0.8, speed: 90,                 wallDmg: 50,  drop: 2, xp: 3 },
   reaper:  { r: 18, hp: 60,  mass: 1.5, speed: 120,                wallDmg: 0,   drop: 3, xp: 6, dmg: 20, atkCd: 3 },
   // 산성 토사체: 원거리. 사거리(range)만큼 떨어진 곳에 멈춰서 산성액을 뱉는다. acidWall = 성벽에 맞았을 때 피해
+  // 중간 보스: 5웨이브 협곡 돌진수, 10웨이브 포식 짐승 (dev에서 가져옴). 체력은 웨이브 배율 없이 고정
+  charger: { r: 62, hp: 1400, mass: 25, speed: 46,                wallDmg: 0,   drop: 25, xp: 30, aggro: 150, dmg: 30, atkCd: 1.4, wallHit: 60, boss: true },
+  devourer:{ r: 74, hp: 3000, mass: 30, speed: 38,                wallDmg: 0,   drop: 40, xp: 60, aggro: 115, dmg: 40, atkCd: 1.6, wallHit: 80, boss: true },
   // 괴수왕: 15웨이브의 최종 보스. 체력은 웨이브 배율 없이 고정. wallHit = 성벽에 닿은 뒤 내려치는 피해
   king:    { r: 88, hp: 5000, mass: 60, speed: 30,                wallDmg: 0,   drop: 0, xp: 0, aggro: 170, dmg: 55, atkCd: 1.8, wallHit: 120, boss: true },
   spitter: { r: 16, hp: 26,  mass: 1,  speed: 55,                  wallDmg: 50,  drop: 2, xp: 2, aggro: 280, dmg: 7, atkCd: 2.2, range: 250, acidWall: 12 },
@@ -143,6 +146,13 @@ const REAPER = {
 //  · 포효: 주변 괴수를 6초 동안 광폭하게 만든다 (속도·피해 1.5배)
 //  · 끌어당겨 삼키기: 주위 괴수를 끌어당겨 삼키고 회복한다. 넘친 회복은 보호막이 된다 (최대 체력의 30%까지)
 //  · 포식탄: 보호막이 있을 때만 차징해서 부채꼴로 5발 쏜다. 차징 중 보호막이 깨지면 취소되고 휘청인다
+const BOSS_NAMES = { charger: "협곡 돌진수", devourer: "포식 짐승", king: "괴수왕" };
+
+// 협곡 돌진수: 잠시 웅크렸다가(예고선) 일직선으로 돌진한다. 사령관이 가까우면 사령관 쪽, 아니면 성벽 쪽
+const CHARGER = { cd: 6.5, first: 5, windTime: 1.0, chargeTime: 0.9, chargeSpeed: 430, restTime: 1.2, aimRange: 400, hitDmg: 25, wallDmg: 60 };
+// 포식 짐승: 배가 고프면 주변 괴수를 집어삼킨다 (하나당 최대 체력의 4% 회복, 넘치면 보호막)
+const DEVOURER = { cd: 7, first: 4, windTime: 0.8, range: 190, max: 3, heal: 0.04 };
+
 const BOSS = {
   summonCd: 4.5, summonCount: 3,
   roarCd: 13, roarFirst: 5, buffTime: 6,
@@ -418,6 +428,8 @@ function buildWave(n) {
     }
     t += rand(0.6, 1.4) * duration * 4 / (12 + n * 6);
   }
+  if (n === 5) queue.push({ type: "charger", t: 4, x: W / 2 });          // 5웨이브: 협곡 돌진수
+  if (n === 10) queue.push({ type: "devourer", t: 4, x: W / 2 });        // 10웨이브: 포식 짐승
   if (n === LAST_WAVE) queue.push({ type: "king", t: 2.5, x: W / 2 });   // 15웨이브: 괴수왕 등장
   return queue.sort((a, b) => a.t - b.t);
 }
@@ -447,9 +459,16 @@ function spawnMonster(type, x, y) {
     // 괴수왕 전용: 행동 단계와 각 패턴의 남은 대기 시간
     phase: "walk", phaseT: 0, summonT: 4, roarT: BOSS.roarFirst, pullT: BOSS.pullFirst, volleyT: BOSS.volleyFirst, aimA: Math.PI / 2, halfSpoken: false,
   });
+  const m = monsters[monsters.length - 1];
+  if (type === "charger") m.chargeT = CHARGER.first;
+  if (type === "devourer") m.chargeT = DEVOURER.first;
   if (type === "king") {
     kingSays("작은 것들이 오래도 버텼구나.");
     shake = 16;
+    playSound("roar");
+  } else if (t.boss) {
+    banner = { title: BOSS_NAMES[type], text: "포효가 협곡을 울린다", t: 0, dur: 2.8 };
+    shake = 12;
     playSound("roar");
   }
 }
@@ -604,6 +623,8 @@ function update(dt, step) {
     if (m.type === "reaper") { updateReaper(m, dt); continue; }
     if (m.type === "spitter") { updateSpitter(m, dt); continue; }
     if (m.type === "king") { updateKing(m, dt); continue; }
+    if (m.type === "charger") { updateCharger(m, dt); continue; }
+    if (m.type === "devourer") { updateDevourer(m, dt); continue; }
     updateMelee(m, step, dt);
   }
 
@@ -614,7 +635,7 @@ function update(dt, step) {
 
   // 괴수가 성벽에 닿으면: 성벽 체력을 깎고 그 괴수는 사라진다
   for (const m of monsters) {
-    if (!m.dead && m.type !== "reaper" && m.type !== "king" && m.y >= WALL_Y - 10) {   // 포식수는 성벽을 노리지 않고, 괴수왕은 성벽 앞에서 내려친다
+    if (!m.dead && m.type !== "reaper" && !MONSTER_TYPES[m.type].boss && m.y >= WALL_Y - 10) {   // 포식수는 성벽을 노리지 않고, 보스는 성벽 앞에서 내려친다
       wallHp = Math.max(0, wallHp - MONSTER_TYPES[m.type].wallDmg);
       shake = Math.max(shake, 8);
       m.dead = true;
@@ -695,7 +716,7 @@ function updateAcids(dt) {
 
 // ---------- 괴수왕 ----------
 function updateKing(m, dt) {
-  const t = MONSTER_TYPES.king, p = player;
+  const p = player;
   m.phaseT += dt;
   m.summonT -= dt; m.roarT -= dt; m.pullT -= dt; m.volleyT -= dt;
   m.atkTimer -= dt;
@@ -726,7 +747,7 @@ function updateKing(m, dt) {
   }
   if (m.phase === "pull") {
     for (const o of preyAround(m, BOSS.pullRange)) moveToward(o, m.x, m.y, 220, dt);   // 주위 괴수를 끌어당긴다
-    if (m.phaseT > BOSS.pullTime) { kingDevour(m, preyAround(m, BOSS.pullRange).slice(0, BOSS.pullMax)); m.phase = "walk"; }
+    if (m.phaseT > BOSS.pullTime) { bossDevour(m, preyAround(m, BOSS.pullRange).slice(0, BOSS.pullMax), BOSS.devourHeal, BOSS.devourDmg); m.phase = "walk"; }
     return;
   }
 
@@ -751,7 +772,12 @@ function updateKing(m, dt) {
     return;
   }
 
-  // 걷기: 사령관이 가까우면 쫓아가 내려치고, 아니면 성벽으로. 성벽에 닿으면 성벽을 내려친다
+  bossWalk(m, dt);
+}
+
+// 보스 공통 걷기: 사령관이 가까우면 쫓아가 내려치고, 아니면 성벽으로. 성벽에 닿으면 성벽을 내려친다
+function bossWalk(m, dt) {
+  const t = MONSTER_TYPES[m.type], p = player;
   const dmgMul = (m.buff > 0 ? 1.5 : 1) * (1 + m.dmgStacks);
   const speed = m.speed * (m.slow > 0 ? 0.8 : 1);           // 보스는 포효 둔화를 덜 받는다
   const dp = dist(m.x, m.y, p.x, p.y);
@@ -769,6 +795,63 @@ function updateKing(m, dt) {
   } else m.y += speed * dt;
 }
 
+// ---------- 협곡 돌진수 (5웨이브) ----------
+function updateCharger(m, dt) {
+  const p = player;
+  m.phaseT += dt;
+  m.atkTimer -= dt;
+  if (m.phase === "wind") {                               // 웅크림: 예고선이 보이는 동안 멈춰 있다
+    if (m.phaseT > CHARGER.windTime) { m.phase = "charge"; m.phaseT = 0; m.mass = 200; m.hitThisCharge = false; }
+    return;
+  }
+  if (m.phase === "charge") {                             // 돌진: 무거워져서 다른 괴수를 밀어낸다
+    m.x += m.dirX * CHARGER.chargeSpeed * dt;
+    m.y += m.dirY * CHARGER.chargeSpeed * dt;
+    if (!m.hitThisCharge && p.downed <= 0 && dist(m.x, m.y, p.x, p.y) < m.r + p.r) {
+      if (hurtPlayer(CHARGER.hitDmg, m.x, m.y, 60)) m.hitThisCharge = true;
+    }
+    if (m.y >= WALL_Y - 10) {
+      wallHp = Math.max(0, wallHp - CHARGER.wallDmg);
+      addText(m.x, WALL_Y - 30, `성벽 -${CHARGER.wallDmg}`, COLOR.blood, 1.0, 24);
+      shake = 14; endCharge(m);
+    } else if (m.phaseT > CHARGER.chargeTime) endCharge(m);
+    return;
+  }
+  if (m.phase === "rest") { if (m.phaseT > CHARGER.restTime) { m.phase = "walk"; m.chargeT = CHARGER.cd; } return; }
+
+  m.chargeT -= dt;
+  if (m.chargeT <= 0) {                                   // 다음 돌진 준비: 방향을 정하고 웅크린다
+    m.phase = "wind"; m.phaseT = 0;
+    const near = p.downed <= 0 && dist(m.x, m.y, p.x, p.y) < CHARGER.aimRange;
+    const tx = near ? p.x : m.x, ty = near ? p.y : WALL_Y;
+    const d = dist(m.x, m.y, tx, ty) || 1;
+    m.dirX = (tx - m.x) / d; m.dirY = (ty - m.y) / d;
+    return;
+  }
+  bossWalk(m, dt);
+}
+
+function endCharge(m) { m.phase = "rest"; m.phaseT = 0; m.mass = MONSTER_TYPES.charger.mass; }
+
+// ---------- 포식 짐승 (10웨이브) ----------
+function updateDevourer(m, dt) {
+  m.phaseT += dt;
+  m.atkTimer -= dt;
+  if (m.phase === "wind") {                               // 입을 벌리는 동안 멈춰 있다 (예고 고리)
+    if (m.phaseT > DEVOURER.windTime) {
+      bossDevour(m, preyAround(m, DEVOURER.range).slice(0, DEVOURER.max), DEVOURER.heal, 0);
+      m.phase = "walk"; m.chargeT = DEVOURER.cd;
+    }
+    return;
+  }
+  m.chargeT -= dt;
+  if (m.chargeT <= 0) {
+    if (preyAround(m, DEVOURER.range).length) { m.phase = "wind"; m.phaseT = 0; return; }
+    m.chargeT = 1;                                        // 주위에 먹을 게 없으면 1초 뒤 다시 본다
+  }
+  bossWalk(m, dt);
+}
+
 // 괴수왕이 삼킬 수 있는 주위 괴수 (보스, 결정 포식수, 포식수는 제외). 가까운 순서
 function preyAround(m, radius) {
   return monsters
@@ -776,11 +859,12 @@ function preyAround(m, radius) {
     .sort((a, b) => dist(a.x, a.y, m.x, m.y) - dist(b.x, b.y, m.x, m.y));
 }
 
-// 삼키기: 회복하고, 최대 체력을 넘친 만큼은 보호막이 된다. 삼킬수록 공격력도 오른다
-function kingDevour(m, prey) {
+// 보스의 삼키기 (괴수왕, 포식 짐승): 회복하고, 최대 체력을 넘친 만큼은 보호막이 된다 (최대 체력의 30%까지)
+// dmgPer만큼 공격력도 오른다 (최대 2배)
+function bossDevour(m, prey, healPer, dmgPer) {
   if (!prey.length) return;
   for (const o of prey) { o.dead = true; burst(o.x, o.y - o.r, COLOR.blood, 6); }
-  const heal = m.maxHp * BOSS.devourHeal * prey.length;
+  const heal = m.maxHp * healPer * prey.length;
   const over = Math.max(0, m.hp + heal - m.maxHp);
   m.hp = Math.min(m.maxHp, m.hp + heal);
   if (over > 0) {
@@ -789,7 +873,7 @@ function kingDevour(m, prey) {
     m.shield = Math.min(m.maxShield, m.shield + over);
     if (m.shield > before) addText(m.x, m.y - m.r * 2.4 - 30, `보호막 +${Math.round(m.shield - before)}`, COLOR.shield, 1.0, 22);
   }
-  m.dmgStacks = Math.min(1, m.dmgStacks + BOSS.devourDmg * prey.length);
+  m.dmgStacks = Math.min(1, m.dmgStacks + dmgPer * prey.length);
   addText(m.x, m.y - m.r * 2.4, "포식", COLOR.blood, 1.0, 26);
   effects.push({ kind: "ring", x: m.x, y: m.y - m.r, r0: 160, r1: 20, t: 0, dur: 0.4, color: "120, 30, 40" });
   playSound("devour");
@@ -1038,6 +1122,10 @@ function killMonster(m, source) {
     kingDownTimer = 2.5;
     banner = { title: "괴수왕이 쓰러졌다", text: "발리스 마그나에 고요가 내려앉는다", t: 0, dur: 3 };
     hitstop = 0.18; shake = 20;
+    burst(m.x, m.y - m.r, COLOR.blood, 40);
+  } else if (MONSTER_TYPES[m.type].boss) {   // 중간 보스가 쓰러짐
+    banner = { title: `${BOSS_NAMES[m.type]} 처치`, text: "정수가 쏟아진다", t: 0, dur: 2.5 };
+    hitstop = 0.18; shake = 18;
     burst(m.x, m.y - m.r, COLOR.blood, 40);
   }
   const p = player;
@@ -1791,6 +1879,14 @@ function drawMonster(m, step) {
       ctx.beginPath(); ctx.moveTo(0, -m.r * 2); ctx.lineTo(Math.cos(a) * 1400, -m.r * 2 + Math.sin(a) * 1400); ctx.stroke();
     }
   }
+  if (m.type === "charger" && m.phase === "wind") {   // 돌진 예고선
+    ctx.strokeStyle = `rgba(220, 70, 60, ${0.35 + 0.25 * Math.sin(m.phaseT * 20)})`; ctx.lineWidth = m.r * 1.2;
+    ctx.beginPath(); ctx.moveTo(0, -m.r); ctx.lineTo(m.dirX * 380, m.dirY * 380 - m.r); ctx.stroke();
+  }
+  if (m.type === "devourer" && m.phase === "wind") {  // 삼키기 예고 고리
+    ctx.strokeStyle = `rgba(160, 40, 60, ${0.4 + 0.3 * Math.sin(m.phaseT * 20)})`; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(0, 0, DEVOURER.range, 0, Math.PI * 2); ctx.stroke();
+  }
   if (m.type === "king" && m.phase === "pull") {    // 끌어당기는 고리
     ctx.strokeStyle = `rgba(120, 30, 50, ${0.5 + 0.3 * Math.sin(m.phaseT * 24)})`; ctx.lineWidth = 5;
     ctx.beginPath(); ctx.arc(0, 0, BOSS.pullRange * (1 - m.phaseT / 1.2), 0, Math.PI * 2); ctx.stroke();
@@ -1808,7 +1904,7 @@ function drawMonster(m, step) {
     ctx.beginPath(); ctx.moveTo(0, -m.r); ctx.lineTo(m.aimX * 1500, -m.r + m.aimY * 1500); ctx.stroke();
   }
 
-  const coded = m.type === "eater" || m.type === "crystal" || m.type === "reaper" || m.type === "spitter" || m.type === "king";   // 코드로 그린 괴수인가
+  const coded = m.type !== "grunt" && m.type !== "brute";   // 그림 파일이 없는 괴수는 코드로 그린다   // 코드로 그린 괴수인가
   if (m.flash > 0) { if (coded) flashing = true; else ctx.filter = "brightness(3)"; }
   if (m.type === "eater") {
     const s = m.r / 18;
@@ -1824,6 +1920,12 @@ function drawMonster(m, step) {
       beastShape(s, "#bfe8ff", false);
       if (m.eaten > 0) crystals(s, Math.min(m.eaten, 5), 0);
     }
+  } else if (m.type === "charger") {   // 협곡 돌진수: 붉은 갈색 갑각, 금빛 눈. 웅크리면 납작해지고 돌진 중엔 앞으로 기운다
+    if (m.phase === "wind") ctx.scale(1.1, 0.88);
+    beastShape(2.5, "#ffcf5a", true, "#2a1a14");
+  } else if (m.type === "devourer") {  // 포식 짐승: 짙은 자줏빛, 금빛 눈. 입을 벌리면 부풀어 오른다
+    if (m.phase === "wind") { const k = 1 + 0.08 * Math.sin(m.phaseT * 18); ctx.scale(k, k); }
+    beastShape(3.0, "#ffcf5a", true, "#24141e");
   } else if (m.type === "king") {   // 괴수왕: 꼿꼿이 선 거대한 실루엣, 뿔, 금빛 눈
     if (m.phase === "stagger") ctx.rotate(Math.sin(m.phaseT * 20) * 0.05);   // 휘청임
     kingShape(m.r);
@@ -1865,7 +1967,7 @@ function drawMonster(m, step) {
   }
   ctx.restore();
 
-  if (m.type === "king") { drawCircle(m.x, m.y, m.r); return; }   // 괴수왕 체력은 화면 위쪽 큰 막대로 따로 그린다
+  if (MONSTER_TYPES[m.type].boss) { drawCircle(m.x, m.y, m.r); return; }   // 보스 체력은 화면 위쪽 큰 막대로 따로 그린다
   const elite = m.type === "crystal";
   const bw = m.r * 2, bx = m.x - m.r;
   const by = elite ? m.y - m.r * 3.6 : m.y - m.r * 2 - 22;
@@ -1974,15 +2076,15 @@ function drawHUD() {
     drawCooldown(W - 150 + i * 80, panelY + 52, key, label, sk.timer / skillCd(p, sk.id), false);
   });
 
-  // 괴수왕 체력 막대 (화면 위쪽)
-  const king = monsters.find(m => m.type === "king" && !m.dead);
-  if (king) {
+  // 보스 체력 막대 (화면 위쪽)
+  const boss = monsters.find(m => MONSTER_TYPES[m.type].boss && !m.dead);
+  if (boss) {
     const bx = 90, bw = W - 180, by = 150;
     ctx.textAlign = "center"; ctx.fillStyle = COLOR.blood; ctx.font = `700 20px ${FONT}`;
-    ctx.fillText("괴수왕", W / 2, by - 8);
+    ctx.fillText(BOSS_NAMES[boss.type], W / 2, by - 8);
     ctx.fillStyle = "rgba(0, 0, 0, 0.6)"; ctx.fillRect(bx, by, bw, 12);
-    ctx.fillStyle = COLOR.blood; ctx.fillRect(bx, by, bw * Math.max(0, king.hp / king.maxHp), 12);
-    if (king.shield > 0) { ctx.fillStyle = COLOR.shield; ctx.fillRect(bx, by + 14, bw * (king.shield / (king.maxHp * BOSS.shieldCap)), 5); }
+    ctx.fillStyle = COLOR.blood; ctx.fillRect(bx, by, bw * Math.max(0, boss.hp / boss.maxHp), 12);
+    if (boss.shield > 0) { ctx.fillStyle = COLOR.shield; ctx.fillRect(bx, by + 14, bw * (boss.shield / (boss.maxHp * BOSS.shieldCap)), 5); }
   }
 
   // 웨이브 시작 배너
