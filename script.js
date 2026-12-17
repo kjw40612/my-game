@@ -95,10 +95,10 @@ const WAVE_TITLES = [
 // r = 몸 반지름, hp = 체력, mass = 무게(무거울수록 덜 밀린다), wallDmg = 성벽에 닿으면 깎는 체력, xp = 경험치
 // aggro = 사령관이 이 거리 안에 들어오면 성벽 대신 사령관을 쫓아가 공격한다. dmg = 사령관에게 주는 피해, atkCd = 공격 간격(초)
 // shield = 보호막. 남아 있는 동안 원거리 공격(병사)에 면역이고, 근접 공격은 보호막부터 깎는다
-// 굶주린 무리와 갑각 짐승의 speed는 "한 프레임에 내려가는 픽셀", 정수 포식자 계열은 "1초에 움직이는 픽셀"
+// speed는 모두 "1초에 움직이는 픽셀"이다 (8장: 프레임 수로 세면 120Hz 화면에서 두 배 빨라진다)
 const MONSTER_TYPES = {
-  grunt:   { r: 16, hp: 30,  mass: 1,  speedMin: 0.8, speedMax: 1.3, wallDmg: 50,  drop: 1, xp: 1, aggro: 130, dmg: 6,  atkCd: 1.0 },
-  brute:   { r: 36, hp: 120, shield: 30, mass: 4, speed: 1.4,      wallDmg: 150, drop: 4, xp: 5, aggro: 110, dmg: 18, atkCd: 1.6 },
+  grunt:   { r: 16, hp: 30,  mass: 1,  speedMin: 48, speedMax: 78,   wallDmg: 50,  drop: 1, xp: 1, aggro: 130, dmg: 6,  atkCd: 1.0 },
+  brute:   { r: 36, hp: 120, shield: 30, mass: 4, speed: 84,       wallDmg: 150, drop: 4, xp: 5, aggro: 110, dmg: 18, atkCd: 1.6 },
   eater:   { r: 15, hp: 40,  mass: 0.8, speed: 90,                 wallDmg: 50,  drop: 2, xp: 3 },
   reaper:  { r: 18, hp: 60,  mass: 1.5, speed: 120,                wallDmg: 0,   drop: 3, xp: 6, dmg: 20, atkCd: 3 },
   // 산성 토사체: 원거리. 사거리(range)만큼 떨어진 곳에 멈춰서 산성액을 뱉는다. acidWall = 성벽에 맞았을 때 피해
@@ -166,9 +166,13 @@ const BOSS = {
   orbWallRatio: 0.06,   // 성벽에 닿으면 성벽 최대 체력의 6% (한 발)
 };
 
-// 갑각 짐승의 묵직한 걸음 (4장)
-const STEP_FRAMES = 80;
-const STEP_MOVE = 28;
+// 갑각 짐승의 묵직한 걸음 (4장): 한 걸음 STEP_TIME초 중 앞쪽 STEP_MOVE초만 움직이고, 내딛는 순간 화면이 흔들린다
+// (처음엔 80프레임 중 28프레임이었는데, 시간 기준으로 바꿨다)
+const STEP_TIME = 80 / 60;
+const STEP_MOVE = 28 / 60;
+let stepClock = 0;            // 지금 걸음의 몇 초째인가 (모든 갑각 짐승이 발을 맞춰 걷는다)
+let bruteMoving = false;      // 이번 프레임에 발을 내딛는 중인가
+let bruteLanded = false;      // 이번 프레임에 발이 땅에 닿았는가
 
 // =====================================================
 // 병사 (이번 주) — 성벽 위 빈자리에 정수를 내고 배치한다. 같은 자리를 다시 누르면 강화 (최대 3단계)
@@ -319,11 +323,12 @@ function playSound(name) {
 
 // =====================================================
 // 게임 상태 (계속 바뀌는 값들). 처음 값은 resetGame()에서 넣는다
-// gameState: "start"(시작 화면) / "break"(휴식) / "prep"(정비 시간) / "playing"(웨이브 진행) / "levelup"(특전 고르기)
+// gameState: "start"(시작 화면) / "paused"(일시정지) / "break"(휴식) / "prep"(정비 시간) / "playing"(웨이브 진행) / "levelup"(특전 고르기)
 //            / "gameover"(성벽 붕괴) / "victory"(15웨이브 돌파)
 // =====================================================
 let gameState = "start";      // 처음에는 시작 화면
 let resumeState = "playing";  // 특전을 고른 뒤 돌아갈 상태
+let pausedFrom = "playing";   // 일시정지를 풀면 돌아갈 상태
 
 let player;                   // 사령관 (위치, 체력, 특전으로 바뀐 능력치, 스킬 슬롯)
 let monsters = [];            // 괴수들
@@ -456,6 +461,7 @@ function spawnMonster(type, x, y) {
     kvx: 0, kvy: 0, flash: 0, slow: 0, deflectT: 0, dead: false,
     eaten: 0, stacks: 0, stored: 0, harvestDmg: t.dmg || 0, skillTimer: 2, evolving: 0, beamCd: EAT.beamCd, charge: 0, stagger: 0, aimX: 0, aimY: 1, atkTimer: rand(0, t.atkCd || 1),
     buff: 0, dmgStacks: 0,
+    dmgMul: 1 + (wave - 1) * 0.05,   // 웨이브가 오를수록 공격력도 조금씩 오른다 (+5%씩)
     // 괴수왕 전용: 행동 단계와 각 패턴의 남은 대기 시간
     phase: "walk", phaseT: 0, summonT: 4, roarT: BOSS.roarFirst, pullT: BOSS.pullFirst, volleyT: BOSS.volleyFirst, aimA: Math.PI / 2, halfSpoken: false,
   });
@@ -498,6 +504,10 @@ document.addEventListener("keydown", function (e) {
 
   // 시작 화면: 아무 키나 누르면 시작한다
   if (gameState === "start") { startGame(); return; }
+
+  // 일시정지: P 또는 Esc
+  if (e.key === "p" || e.key === "P" || e.key === "Escape") { togglePause(); return; }
+  if (gameState === "paused") return;
   if (e.key === " " || e.key === "Shift") dashRequested = true;
   if (e.key === "q" || e.key === "Q") skillRequested[0] = true;
   if (e.key === "e" || e.key === "E") skillRequested[1] = true;
@@ -540,6 +550,7 @@ window.addEventListener("mouseup", function () { mouseDown = false; });
 window.addEventListener("blur", function () {
   for (const k in keys) keys[k] = false;
   mouseDown = false;
+  if (canPause()) togglePause();   // 다른 창을 보면 자동으로 멈춘다
 });
 
 // =====================================================
@@ -557,16 +568,15 @@ function gameLoop(now) {
 
   frame = frame + 1;
   fps = fps * 0.95 + (1 / Math.max(rawDt, 0.001)) * 0.05;   // 부드럽게 평균 낸 초당 프레임 수 (디버그 표시용)
-  const step = frame % STEP_FRAMES;
 
   // ② 계산하기
   const active = gameState === "playing" || gameState === "break" || gameState === "prep";   // 시작 화면에서는 멈춰 있다
   if (active) {
     if (hitstop > 0) hitstop -= dt;
-    else update(dt, step);
+    else update(dt);
   }
-  for (const d of dust) { d.y = d.y + d.speed; if (d.y > WALL_Y) d.y = 0; }
-  if (gameState !== "levelup") {
+  for (const d of dust) { d.y = d.y + d.speed * 60 * dt; if (d.y > WALL_Y) d.y = 0; }
+  if (gameState !== "levelup" && gameState !== "paused") {   // 특전 고르기·일시정지 중에는 연출도 멈춘다
     for (const e of effects) {
       e.t += dt;
       if (e.kind === "spark") { e.x += e.vx * dt; e.y += e.vy * dt; e.vx *= 0.9; e.vy *= 0.9; }
@@ -578,11 +588,12 @@ function gameLoop(now) {
 
   // ③ 그리기
   buttons = [];
-  drawWorld(step);
+  drawWorld();
   if (gameState === "start") drawStart();   // 시작 화면에서는 HUD 대신 제목과 안내
   else drawHUD();
   if (gameState === "break" || gameState === "prep") drawBreakPanel();
   if (gameState === "levelup") drawLevelUp();
+  if (gameState === "paused") drawPause();
   if (gameState === "gameover") drawEnd(false);
   if (showDebug) drawDebug();
   if (gameState === "victory") drawEnd(true);
@@ -592,8 +603,13 @@ function gameLoop(now) {
 }
 
 // ---------- 계산 ----------
-function update(dt, step) {
+function update(dt) {
   survived = Math.floor((Date.now() - startTime) / 1000);
+  // 갑각 짐승의 걸음 시계
+  const prevStep = stepClock;
+  stepClock = (stepClock + dt) % STEP_TIME;
+  bruteMoving = stepClock < STEP_MOVE;
+  bruteLanded = prevStep < STEP_MOVE && (stepClock >= STEP_MOVE || stepClock < prevStep);
   updatePlayer(dt);
 
   // 웨이브 진행: 정해진 시각이 된 괴수를 내보낸다
@@ -625,7 +641,7 @@ function update(dt, step) {
     if (m.type === "king") { updateKing(m, dt); continue; }
     if (m.type === "charger") { updateCharger(m, dt); continue; }
     if (m.type === "devourer") { updateDevourer(m, dt); continue; }
-    updateMelee(m, step, dt);
+    updateMelee(m, dt);
   }
 
   separate();
@@ -679,10 +695,10 @@ function updateSpitter(m, dt) {
   const dp = dist(m.x, m.y, p.x, p.y);
   if (p.downed <= 0 && dp < t.aggro) {
     if (dp > t.range * 0.8) moveToward(m, p.x, p.y, speed, dt);
-    else if (m.atkTimer <= 0) { shootAcid(m, p.x, p.y - 20, t.dmg * buffMul); m.atkTimer = t.atkCd; }
+    else if (m.atkTimer <= 0) { shootAcid(m, p.x, p.y - 20, t.dmg * buffMul * m.dmgMul); m.atkTimer = t.atkCd; }
   } else {
     if (WALL_Y - m.y > t.range * 0.85) m.y += speed * dt;
-    else if (m.atkTimer <= 0) { shootAcid(m, m.x, WALL_Y + 10, t.dmg * buffMul); m.atkTimer = t.atkCd; }
+    else if (m.atkTimer <= 0) { shootAcid(m, m.x, WALL_Y + 10, t.dmg * buffMul * m.dmgMul); m.atkTimer = t.atkCd; }
   }
 }
 
@@ -778,7 +794,7 @@ function updateKing(m, dt) {
 // 보스 공통 걷기: 사령관이 가까우면 쫓아가 내려치고, 아니면 성벽으로. 성벽에 닿으면 성벽을 내려친다
 function bossWalk(m, dt) {
   const t = MONSTER_TYPES[m.type], p = player;
-  const dmgMul = (m.buff > 0 ? 1.5 : 1) * (1 + m.dmgStacks);
+  const dmgMul = (m.buff > 0 ? 1.5 : 1) * (1 + m.dmgStacks) * m.dmgMul;
   const speed = m.speed * (m.slow > 0 ? 0.8 : 1);           // 보스는 포효 둔화를 덜 받는다
   const dp = dist(m.x, m.y, p.x, p.y);
   if (p.downed <= 0 && dp < t.aggro) {
@@ -808,7 +824,7 @@ function updateCharger(m, dt) {
     m.x += m.dirX * CHARGER.chargeSpeed * dt;
     m.y += m.dirY * CHARGER.chargeSpeed * dt;
     if (!m.hitThisCharge && p.downed <= 0 && dist(m.x, m.y, p.x, p.y) < m.r + p.r) {
-      if (hurtPlayer(CHARGER.hitDmg, m.x, m.y, 60)) m.hitThisCharge = true;
+      if (hurtPlayer(CHARGER.hitDmg * m.dmgMul, m.x, m.y, 60)) m.hitThisCharge = true;
     }
     if (m.y >= WALL_Y - 10) {
       wallHp = Math.max(0, wallHp - CHARGER.wallDmg);
@@ -852,6 +868,11 @@ function updateDevourer(m, dt) {
   bossWalk(m, dt);
 }
 
+// 삼켜지는 연출 (dev에서 가져옴): 먹힌 괴수가 먹은 쪽으로 빨려 들어가며 작아진다. 그리기 전용 효과
+function swallowed(o, by) {
+  effects.push({ kind: "suck", type: o.type, x: o.x, y: o.y, tx: by.x, ty: by.y - by.r * 0.6, r: o.r, t: 0, dur: 0.35 });
+}
+
 // 괴수왕이 삼킬 수 있는 주위 괴수 (보스, 결정 포식수, 포식수는 제외). 가까운 순서
 function preyAround(m, radius) {
   return monsters
@@ -863,7 +884,7 @@ function preyAround(m, radius) {
 // dmgPer만큼 공격력도 오른다 (최대 2배)
 function bossDevour(m, prey, healPer, dmgPer) {
   if (!prey.length) return;
-  for (const o of prey) { o.dead = true; burst(o.x, o.y - o.r, COLOR.blood, 6); }
+  for (const o of prey) { o.dead = true; swallowed(o, m); }
   const heal = m.maxHp * healPer * prey.length;
   const over = Math.max(0, m.hp + heal - m.maxHp);
   m.hp = Math.min(m.maxHp, m.hp + heal);
@@ -886,23 +907,23 @@ function fireVolley(m) {
   for (let i = 0; i < BOSS.volleyCount; i++) {
     const a = m.aimA + (i - half) * BOSS.volleySpread;
     acids.push({ kind: "orb", x: sx, y: sy, vx: Math.cos(a) * BOSS.orbSpeed, vy: Math.sin(a) * BOSS.orbSpeed,
-                 dmg: BOSS.orbDmg * (1 + m.dmgStacks), wallDmg: WALL_MAX * BOSS.orbWallRatio, r: 13, life: 4 });
+                 dmg: BOSS.orbDmg * (1 + m.dmgStacks) * m.dmgMul, wallDmg: WALL_MAX * BOSS.orbWallRatio, r: 13, life: 4 });
   }
   shake = Math.max(shake, 10);
   burst(sx, sy, "#ffcf5a", 16);
   playSound("beam");
 }
 
-function updateMelee(m, step, dt) {
+function updateMelee(m, dt) {
   const t = MONSTER_TYPES[m.type], p = player;
   const slowMul = m.slow > 0 ? 0.55 : 1;          // 포효에 맞으면 느려진다
 
-  // 이번 프레임에 움직일 거리 (한 프레임에 몇 픽셀)
+  // 이번 프레임에 움직일 거리 = 초속 × 흐른 시간
   const buffMul = m.buff > 0 ? 1.5 : 1;           // 괴수왕의 포효를 들으면 광폭해진다
-  let move = m.speed * slowMul * buffMul;
+  let move = m.speed * slowMul * buffMul * dt;
   if (m.type === "brute") {                       // 갑각 짐승은 한 걸음 내딛는 동안만 움직인다
-    if (step >= STEP_MOVE) move = 0;
-    if (step === STEP_MOVE && m.y > 0) shake = Math.max(shake, 6);
+    if (!bruteMoving) move = 0;
+    if (bruteLanded && m.y > 0) shake = Math.max(shake, 6);
   }
 
   m.atkTimer -= dt;
@@ -911,7 +932,7 @@ function updateMelee(m, step, dt) {
 
   if (chase) {
     if (d <= m.r + p.r + 6) {                     // 닿았다: 멈춰서 공격
-      if (m.atkTimer <= 0) { hurtPlayer(t.dmg * buffMul, m.x, m.y, 6); m.atkTimer = t.atkCd; }
+      if (m.atkTimer <= 0) { hurtPlayer(t.dmg * buffMul * m.dmgMul, m.x, m.y, 6); m.atkTimer = t.atkCd; }
     } else {                                      // 사령관 쪽으로 다가간다
       m.x += (p.x - m.x) / d * move;
       m.y += (p.y - m.y) / d * move;
@@ -1406,6 +1427,7 @@ function reaperDevour(m, prey, heal) {
 // 잡아먹힌 괴수는 정수를 떨어뜨리지 않고, 처치 수와 경험치도 오르지 않는다
 function reaperEat(m, prey, heal) {
   prey.dead = true;
+  swallowed(prey, m);
   m.stored += MONSTER_TYPES[prey.type].drop + (prey.eaten || 0);
   m.stacks++;
   m.harvestDmg += REAPER.growDmg;
@@ -1563,7 +1585,7 @@ function drawCircle(x, y, r) {   // 충돌 판정용 원 (showHitbox나 showDebu
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
 }
 
-function drawWorld(step) {
+function drawWorld() {
   ctx.save();
   ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
 
@@ -1584,9 +1606,9 @@ function drawWorld(step) {
   }
 
   monsters.sort((a, b) => a.y - b.y);
-  for (const m of monsters) if (m.y < player.y) drawMonster(m, step);
+  for (const m of monsters) if (m.y < player.y) drawMonster(m);
   if (gameState !== "start") drawCommander();   // 시작 화면에서는 사령관을 숨긴다 (안내 글자와 겹쳐서)
-  for (const m of monsters) if (m.y >= player.y) drawMonster(m, step);
+  for (const m of monsters) if (m.y >= player.y) drawMonster(m);
 
   // 괴수가 쏜 탄. 포식탄은 검붉은 덩어리에 금빛 테, 산성액은 연두색 방울 + 은은한 빛 (그라데이션)
   for (const a of acids) {
@@ -1603,6 +1625,19 @@ function drawWorld(step) {
     ctx.fillStyle = g; ctx.beginPath(); ctx.arc(a.x, a.y, a.r * 2.4, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "#a6c24a"; ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = "rgba(240, 255, 200, 0.8)"; ctx.beginPath(); ctx.arc(a.x - 2, a.y - 2, a.r * 0.35, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // 삼켜지는 괴수
+  for (const e of effects) {
+    if (e.kind !== "suck") continue;
+    const k = e.t / e.dur, sc = Math.max(0.1, 1 - k);
+    ctx.save();
+    ctx.translate(e.x + (e.tx - e.x) * k, e.y + (e.ty - e.y) * k);
+    ctx.scale(sc, sc);
+    ctx.globalAlpha = 1 - k * 0.5;
+    if (e.type === "grunt" || e.type === "brute") drawSprite(e.type, 0, 0);
+    else beastShape(e.r / 18, "#bfe8ff", false);
+    ctx.restore();
   }
 
   // 병사의 화살과 노포
@@ -1862,9 +1897,15 @@ function crystals(s, count, glow) {   // 등에 솟은 하늘색 결정
   ctx.restore();
 }
 
-function drawMonster(m, step) {
+function drawMonster(m) {
   let lift = 0;
-  if (m.type === "brute" && step < STEP_MOVE) lift = Math.sin((step / STEP_MOVE) * Math.PI) * 6;
+  if (m.type === "brute" && stepClock < STEP_MOVE) lift = Math.sin((stepClock / STEP_MOVE) * Math.PI) * 6;
+
+  // 발밑 그림자 (그림 파일 괴수는 그림에 그림자가 들어 있다)
+  if (m.type !== "grunt" && m.type !== "brute") {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.4)";
+    ctx.beginPath(); ctx.ellipse(m.x, m.y, m.r * 1.05, m.r * 0.42, 0, 0, Math.PI * 2); ctx.fill();
+  }
 
   ctx.save();
   ctx.translate(m.x, m.y - lift);
@@ -2156,6 +2197,20 @@ function drawLevelUp() {
   });
 }
 
+// 일시정지 (dev에서 가져옴): 전투·휴식·정비 중에만 멈출 수 있다
+function canPause() { return gameState === "playing" || gameState === "break" || gameState === "prep"; }
+function togglePause() {
+  if (canPause()) { pausedFrom = gameState; gameState = "paused"; mouseDown = false; }
+  else if (gameState === "paused") { gameState = pausedFrom; }
+}
+function drawPause() {
+  ctx.fillStyle = "rgba(6, 8, 12, 0.6)"; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = "center"; ctx.fillStyle = COLOR.ink; ctx.font = `700 48px ${FONT}`;
+  ctx.fillText("일시정지", W / 2, 600);
+  ctx.fillStyle = "rgba(233, 228, 214, 0.65)"; ctx.font = `400 20px ${FONT}`;
+  ctx.fillText("P 또는 Esc로 계속", W / 2, 645);
+}
+
 // 시작 화면: 제목, 세계관, 목표, 조작법, 시작 안내
 function startGame() {
   resetGame();                 // 시작 시각, 정수, 병사 등을 처음 상태로 (휴식 "전열 정비"부터 시작)
@@ -2185,7 +2240,7 @@ function drawStart() {
   ctx.fillStyle = "rgba(233, 228, 214, 0.75)"; ctx.font = `400 18px ${FONT}`;
   ctx.fillText("이동 WASD   조준 마우스   베기 클릭(누르고 있기)", W / 2, 740);
   ctx.fillText("대시 Space   스킬 Q·E (레벨업으로 습득)", W / 2, 770);
-  ctx.fillText("휴식 시간에 성벽 위 빈자리를 눌러 병사 배치", W / 2, 800);
+  ctx.fillText("휴식 시간에 성벽 위 빈자리를 눌러 병사 배치   일시정지 P", W / 2, 800);
 
   // "아무 키나 눌러 시작"은 천천히 깜빡인다
   ctx.globalAlpha = 0.45 + 0.55 * Math.abs(Math.sin(frame * 0.04));
